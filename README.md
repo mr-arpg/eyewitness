@@ -1,24 +1,45 @@
+---
+title: EyeWitness
+emoji: 👁
+colorFrom: gray
+colorTo: blue
+sdk: docker
+app_port: 7860
+pinned: false
+license: mit
+short_description: Record a face video, slit-scan it, and explore the albedo sphere.
+---
+
 # EyeWitness
 
-Record or import a face video, set a chin crop line, build a cylindrical slit-scan albedo map, and explore it inside a navigable sphere.
+Record or import a face video, set a chin crop line, build a cylindrical slit-scan albedo map, and explore it in a navigable sphere.
+
+**Live demo:** this Hugging Face Space runs the full Gradio app.
 
 ## Run locally
 
 ```bash
 python -m venv .venv
-.venv\Scripts\activate        # Windows
-# source .venv/bin/activate   # macOS / Linux
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 python app.py
 ```
 
 Open [http://127.0.0.1:7860](http://127.0.0.1:7860).
 
-## GitHub Pages (static demo)
+## Static demo (GitHub Pages)
 
-The [project site](https://mr-arpg.github.io/eyewitness/) hosts a landing page and a **static sphere explorer demo** with a sample albedo map.
+Landing page + sample sphere explorer: [mr-arpg.github.io/eyewitness](https://mr-arpg.github.io/eyewitness/)
 
-The full pipeline (camera capture, video upload, slit-scan processing) requires Python and **cannot** run on GitHub Pages alone. Host the complete app on a Python platform such as [Hugging Face Spaces](https://huggingface.co/spaces), Render, or Railway.
+## Source
+
+[github.com/mr-arpg/eyewitness](https://github.com/mr-arpg/eyewitness)
+
+## Notes for the online demo
+
+- **Import video** works reliably in the browser.
+- **Camera recording** may be blocked inside embedded iframes on some browsers; use **Import video** or open the capture page in full screen if Record fails.
+- Processing runs on the Space CPU; longer videos take more time.
 
 ## Project layout
 
@@ -29,8 +50,3 @@ The full pipeline (camera capture, video upload, slit-scan processing) requires 
 | `video_capture.html` | Record / import stage |
 | `chin_picker.html` | Chin line picker |
 | `sphere_explorer.html` | Three.js sphere explorer |
-| `docs/` | GitHub Pages static site |
-
-## License
-
-See repository owner for licensing terms.

@@ -1140,6 +1140,7 @@ fastapi_app.mount(
 )
 
 demo = build_ui()
+demo.queue(default_concurrency_limit=2)
 app = gr.mount_gradio_app(
     fastapi_app,
     demo,
@@ -1152,7 +1153,11 @@ app = gr.mount_gradio_app(
 
 
 if __name__ == "__main__":
+    import os
+
     import uvicorn
 
-    print("[EyeWitness] http://127.0.0.1:7860")
-    uvicorn.run(app, host="127.0.0.1", port=7860, reload=False)
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "7860"))
+    print(f"[EyeWitness] http://{host}:{port}")
+    uvicorn.run(app, host=host, port=port, reload=False)
