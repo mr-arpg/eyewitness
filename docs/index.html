@@ -64,6 +64,7 @@
       border: 1px solid var(--border);
       color: var(--ink);
     }
+    .note a { color: var(--accent); }
     .note {
       margin-top: 28px;
       font-size: 0.85rem;
@@ -84,13 +85,14 @@
       inside it in a real-time sphere explorer.
     </p>
     <div class="actions">
-      <a class="btn primary" href="explorer/?autostart=1">Try the sphere demo</a>
+      <a class="btn primary" href="https://huggingface.co/spaces/mr-arpg/eyewitness" target="_blank" rel="noopener">Launch full demo</a>
+      <a class="btn secondary" href="explorer/?autostart=1">Try the sphere demo</a>
       <a class="btn secondary" href="https://github.com/mr-arpg/eyewitness">View source</a>
     </div>
     <p class="note">
-      The demo on this page is static. The full app (record, import, chin crop,
-      processing) runs locally with <code>python app.py</code> or on a Python host
-      such as Hugging Face Spaces.
+      The full app (record, import, chin crop, slit-scan) runs on
+      <a href="https://huggingface.co/spaces/mr-arpg/eyewitness" target="_blank" rel="noopener">Hugging Face Spaces</a>.
+      This site also hosts a static sphere preview only.
     </p>
   </main>
 </body>
