@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Slit-Scan Sphere Explorer</title>
+<style>
+  :root { --accent: #6cf; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #05070d; }
+  #app { width: 100vw; height: 100vh; display: block; }
+
+  /* Mira */
+  #crosshair {
+    position: fixed; top: 50%; left: 50%; width: 18px; height: 18px;
+    transform: translate(-50%, -50%); pointer-events: none; opacity: 0.7;
+    mix-blend-mode: difference; display: none;
+  }
+  #crosshair::before, #crosshair::after {
+    content: ""; position: absolute; background: #fff;
+  }
+  #crosshair::before { top: 50%; left: 0; width: 100%; height: 2px; transform: translateY(-50%); }
+  #crosshair::after  { left: 50%; top: 0; height: 100%; width: 2px; transform: translateX(-50%); }
+
+  /* Ecrã de início / pausa */
+  #overlay {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(120% 120% at 50% 30%, rgba(20,30,55,0.85), rgba(3,5,12,0.96));
+    color: #eaf3ff; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    text-align: center; z-index: 10; cursor: pointer; transition: opacity 0.25s ease;
+  }
+  #overlay.hidden { opacity: 0; pointer-events: none; }
+  .panel-center {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 28px 34px;
+    pointer-events: none;
+  }
+  .panel-center h1 {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    margin-bottom: 20px;
+  }
+  .panel-center h1.pause-title { font-size: 2rem; margin-bottom: 24px; }
+  .panel-center h1 span { color: var(--accent); }
+  #overlay.autostart .panel-center { display: none; }
+  #overlay.paused .panel-center { display: flex; }
+  #overlay.paused .cta { display: inline-block; }
+  #overlay.autostart:not(.paused) .cta { display: none; }
+  .keys {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 6px 16px;
+    text-align: left;
+    font-size: 13px;
+    color: #d6e6fb;
+    margin: 0 auto 22px;
+    width: max-content;
+  }
+  #albedo-thumb {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    max-width: 168px;
+    max-height: 128px;
+    object-fit: contain;
+    border: 1px solid rgba(108, 204, 255, 0.25);
+    border-radius: 6px;
+    background: #0a1020;
+    pointer-events: auto;
+    cursor: pointer;
+    z-index: 11;
+  }
+  .keys kbd {
+    display: inline-block; min-width: 22px; padding: 2px 7px; text-align: center;
+    background: #1b2640; border: 1px solid #33486f; border-bottom-width: 2px;
+    border-radius: 5px; font: 12px ui-monospace, monospace; color: #eaf3ff;
+  }
+  .cta { display: inline-block; margin-top: 4px; padding: 10px 22px; border-radius: 999px;
+         background: var(--accent); color: #04121e; font-weight: 700; font-size: 14px; }
+  .err { color: #ff8a8a; font-size: 12px; margin-top: 16px; line-height: 1.5; display: none; }
+  .err code { background: #2a1620; padding: 1px 6px; border-radius: 4px; color: #ffc2c2; }
+</style>
+</head>
+<body>
+<canvas id="app"></canvas>
+<div id="crosshair"></div>
+
+<div id="overlay">
+  <div class="panel-center">
+    <h1 id="overlay-title" class="pause-title">Pause</h1>
+    <div class="keys">
+      <kbd>W</kbd><span>forward</span>
+      <kbd>S</kbd><span>back</span>
+      <kbd>A</kbd><span>strafe left</span>
+      <kbd>D</kbd><span>strafe right</span>
+      <kbd>Space</kbd><span>up &nbsp;/&nbsp; <kbd>Ctrl</kbd> down</span>
+      <kbd>Shift</kbd><span>sprint</span>
+      <kbd>Mouse</kbd><span>look around</span>
+      <kbd>Scroll</kbd><span>focal length (FOV)</span>
+      <kbd>R</kbd><span>reset to center</span>
+      <kbd>Esc</kbd><span>release mouse</span>
+    </div>
+    <div class="cta">Click to resume</div>
+    <div class="err" id="err">
+      Could not load the texture. Open through a local server, for example<br>
+      <code>python -m http.server</code> then visit
+      <code>http://localhost:8000/sphere_explorer.html</code>
+    </div>
+  </div>
+  <img id="albedo-thumb" alt="" />
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+const params = new URLSearchParams(location.search);
+const TEXTURE_URL = params.get('texture') || 'final_slitscan.png';
+const AUTOSTART = params.get('autostart') !== '0';
+const albedoThumb = document.getElementById('albedo-thumb');
+const albedoFileName = TEXTURE_URL.split('/').pop() || 'albedo.png';
+albedoThumb.src = TEXTURE_URL;
+
+function downloadAlbedo(e) {
+  e.stopPropagation();
+  e.preventDefault();
+  const link = document.createElement('a');
+  link.href = TEXTURE_URL;
+  link.download = albedoFileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+albedoThumb.addEventListener('click', downloadAlbedo);
+const INITIAL_SPHERE_RADIUS = 120;
+const BOUNDARY_MARGIN = 0.25;
+const BASE_FOV = 90;
+const MIN_FOV = 70;
+const MAX_FOV = 140;
+const FOV_STEP = 5;
+const sphereRadius = INITIAL_SPHERE_RADIUS;
+let cameraFov = BASE_FOV;
+
+// ---------------------------------------------------------------- Renderizador
+const canvas = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05070d);
+
+const camera = new THREE.PerspectiveCamera(cameraFov, window.innerWidth / window.innerHeight, 0.05, 10000);
+camera.position.set(0.01, 0, 0);
+
+scene.add(new THREE.AmbientLight(0xffffff, 1.0));
+
+// ---------------------------------------------------------------- Esfera
+const geometry = new THREE.SphereGeometry(1, 96, 64);
+const material = new THREE.MeshBasicMaterial({
+  color: 0x223044,
+  side: THREE.BackSide,
+});
+const sphere = new THREE.Mesh(geometry, material);
+sphere.scale.setScalar(sphereRadius);
+scene.add(sphere);
+
+const loader = new THREE.TextureLoader();
+
+loader.load(
+  TEXTURE_URL,
+  (tex) => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    material.map = tex;
+    material.color.set(0xffffff);
+    material.needsUpdate = true;
+    albedoThumb.src = TEXTURE_URL;
+    if (AUTOSTART) {
+      // Enter the sphere immediately (no pause screen). Pointer-lock still
+      // needs a click — browsers reject it without a user gesture.
+      enterExplorerView();
+      setTimeout(requestControl, 150);
+    }
+  },
+  undefined,
+  () => {
+    document.getElementById('err').style.display = 'block';
+    albedoThumb.style.display = 'none';
+  }
+);
+
+// ------------------------------------------------ Controls (player.gd-style)
+const overlay = document.getElementById('overlay');
+const crosshair = document.getElementById('crosshair');
+let hasEntered = false;
+let wasLocked = false;
+
+function enterExplorerView() {
+  overlay.classList.add('autostart', 'hidden');
+  overlay.classList.remove('paused');
+  hasEntered = true;
+}
+
+if (AUTOSTART) {
+  enterExplorerView();
+}
+let yaw = 0;
+let pitch = 0;
+const euler = new THREE.Euler(0, 0, 0, 'YXZ');
+const keys = Object.create(null);
+
+canvas.setAttribute('tabindex', '0');
+canvas.style.outline = 'none';
+
+const BASE_SPEED = 32;
+const SPRINT_SPEED = 24;
+const LOOK_SENS = 0.004;
+
+function requestControl() {
+  canvas.focus({ preventScroll: true });
+  if (document.pointerLockElement === canvas) return;
+  canvas.requestPointerLock().catch(() => {
+    // Keep exploring; pause UI only after a successful lock then Esc.
+  });
+}
+
+overlay.addEventListener('click', (e) => {
+  if (e.target === albedoThumb) return;
+  requestControl();
+});
+canvas.addEventListener('mousedown', requestControl);
+canvas.addEventListener('click', requestControl);
+
+document.addEventListener('pointerlockchange', () => {
+  const locked = document.pointerLockElement === canvas;
+  if (locked) {
+    enterExplorerView();
+    wasLocked = true;
+    crosshair.style.display = 'block';
+    return;
+  }
+  crosshair.style.display = 'none';
+  clearKeys();
+  // Only show pause after a real unlock (Esc), never on failed autostart.
+  if (wasLocked) {
+    overlay.classList.remove('hidden');
+    overlay.classList.add('paused');
+  }
+});
+
+document.addEventListener('mousemove', (e) => {
+  if (document.pointerLockElement !== canvas) return;
+  yaw -= e.movementX * LOOK_SENS;
+  pitch -= e.movementY * LOOK_SENS;
+  pitch = Math.max(-Math.PI * 40 / 180, Math.min(Math.PI * 60 / 180, pitch));
+});
+
+function onKeyDown(e) {
+  keys[e.code] = true;
+  if (e.key && e.key.length === 1) keys[e.key.toLowerCase()] = true;
+  if (e.code === 'KeyR') resetToCenter();
+  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ControlLeft', 'ControlRight',
+       'ShiftLeft', 'ShiftRight'].includes(e.code)) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+
+function onKeyUp(e) {
+  keys[e.code] = false;
+  if (e.key && e.key.length === 1) keys[e.key.toLowerCase()] = false;
+}
+
+window.addEventListener('keydown', onKeyDown, true);
+window.addEventListener('keyup', onKeyUp, true);
+document.addEventListener('keydown', onKeyDown, true);
+document.addEventListener('keyup', onKeyUp, true);
+window.addEventListener('blur', clearKeys);
+
+function clearKeys() {
+  for (const key of Object.keys(keys)) keys[key] = false;
+}
+
+function pressed(code, key) {
+  return Boolean(keys[code] || keys[key]);
+}
+
+function onWheel(e) {
+  // player.gd: wheel up zooms in (lower FOV), wheel down zooms out.
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.deltaY < 0) {
+    cameraFov = Math.max(MIN_FOV, cameraFov - FOV_STEP);
+  } else if (e.deltaY > 0) {
+    cameraFov = Math.min(MAX_FOV, cameraFov + FOV_STEP);
+  }
+  camera.fov = cameraFov;
+  camera.updateProjectionMatrix();
+}
+
+canvas.addEventListener('wheel', onWheel, { passive: false, capture: true });
+window.addEventListener('wheel', onWheel, { passive: false, capture: true });
+
+function resetToCenter() {
+  camera.position.set(0.01, 0, 0);
+  yaw = 0;
+  pitch = 0;
+}
+
+// ---------------------------------------------------------------- Ciclo
+const forward = new THREE.Vector3();
+const right = new THREE.Vector3();
+const moveInput = new THREE.Vector2();
+const moveDir = new THREE.Vector3();
+const clock = new THREE.Clock();
+
+function limitInsideSphere() {
+  const dist = camera.position.length();
+  const limit = sphereRadius - BOUNDARY_MARGIN;
+  if (dist > limit) {
+    camera.position.setLength(limit);
+  }
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.1);
+
+  euler.set(pitch, yaw, 0);
+  camera.quaternion.setFromEuler(euler);
+
+  // Horizontal movement basis (yaw only), like player.gd head x/z axes.
+  forward.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+  right.set(Math.cos(yaw), 0, -Math.sin(yaw));
+
+  moveInput.set(0, 0);
+  if (pressed('KeyA', 'a')) moveInput.x -= 1;
+  if (pressed('KeyD', 'd')) moveInput.x += 1;
+  if (pressed('KeyW', 'w')) moveInput.y += 1;
+  if (pressed('KeyS', 's')) moveInput.y -= 1;
+
+  moveDir.set(0, 0, 0);
+  if (moveInput.lengthSq() > 0) {
+    moveInput.normalize();
+    moveDir
+      .addScaledVector(right, moveInput.x)
+      .addScaledVector(forward, moveInput.y);
+
+    const sprinting = pressed('ShiftLeft', 'shift') || keys['ShiftRight'];
+    const speed = (sprinting ? SPRINT_SPEED : BASE_SPEED) * dt;
+    camera.position.addScaledVector(moveDir, speed);
+  }
+
+  if (pressed('Space', ' ')) camera.position.y += BASE_SPEED * dt;
+  if (pressed('ControlLeft', 'control') || keys['ControlRight']) {
+    camera.position.y -= BASE_SPEED * dt;
+  }
+
+  limitInsideSphere();
+  renderer.render(scene, camera);
+}
+animate();
+
+// ---------------------------------------------------------------- Auxiliares
+function makeStarfield(count, spread) {
+  const g = new THREE.BufferGeometry();
+  const pos = new Float32Array(count * 3);
+  for (let i = 0; i < count * 3; i++) pos[i] = (Math.random() - 0.5) * spread;
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const m = new THREE.PointsMaterial({ color: 0x4a6488, size: 0.6, sizeAttenuation: true });
+  return new THREE.Points(g, m);
+}
+
+addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+gradio>=4.44.0,<7
+opencv-python>=4.8.0
+numpy>=1.24.0
+fastapi>=0.110.0
+uvicorn>=0.27.0
+Pillow>=10.0.0
+matplotlib>=3.7.0

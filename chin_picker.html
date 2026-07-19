@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Chin line</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #0a0c10; color: #e8ecf2;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  #wrap {
+    position: fixed;
+    inset: 0 0 56px 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    cursor: ns-resize;
+    max-width: 100%;
+    max-height: 100%;
+  }
+  #bar {
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    height: 56px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    background: rgba(10, 12, 16, 0.92);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  #hint {
+    font-size: 0.85rem;
+    color: #8b95a8;
+  }
+  #continue {
+    padding: 10px 22px;
+    border: none;
+    border-radius: 6px;
+    background: #5ec8ff;
+    color: #041018;
+    font-weight: 700;
+    font-size: 0.9rem;
+    cursor: pointer;
+  }
+  #continue:hover { filter: brightness(1.08); }
+  #continue:disabled { opacity: 0.5; cursor: wait; }
+  #progress {
+    position: fixed;
+    inset: 0;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    background: rgba(10, 12, 16, 0.92);
+    z-index: 20;
+  }
+  #progress.active { display: flex; }
+  #progress-pct {
+    font-size: 2rem;
+    font-weight: 700;
+    color: #5ec8ff;
+    font-variant-numeric: tabular-nums;
+  }
+  #progress-bar {
+    width: min(280px, 70vw);
+    height: 4px;
+    background: rgba(94, 200, 255, 0.15);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  #progress-fill {
+    height: 100%;
+    width: 0%;
+    background: #5ec8ff;
+    border-radius: 999px;
+    transition: width 0.15s ease;
+  }
+  #progress-detail {
+    font-size: 0.9rem;
+    color: #8b95a8;
+  }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="cv"></canvas></div>
+<div id="bar">
+  <span id="hint">Drag the line to the lower head limit</span>
+  <button id="continue" type="button">Continue</button>
+</div>
+<div id="progress">
+  <div id="progress-pct">0%</div>
+  <div id="progress-bar"><div id="progress-fill"></div></div>
+  <p id="progress-detail">Starting…</p>
+</div>
+<script>
+const params = new URLSearchParams(location.search);
+const SESSION_ID = params.get('session') || '';
+const FRAME_URL = params.get('frame') || '';
+const canvas = document.getElementById('cv');
+const ctx = canvas.getContext('2d');
+const continueBtn = document.getElementById('continue');
+const progressEl = document.getElementById('progress');
+const progressPct = document.getElementById('progress-pct');
+const progressFill = document.getElementById('progress-fill');
+const progressDetail = document.getElementById('progress-detail');
+const img = new Image();
+img.crossOrigin = 'anonymous';
+
+let lineY = 0;
+let frameH = 1;
+let canvasW = 0;
+let canvasH = 0;
+let dragging = false;
+let pollTimer = null;
+
+function layoutCanvas() {
+  if (!img.naturalWidth) return;
+  const maxW = window.innerWidth;
+  const maxH = window.innerHeight - 56;
+  const scale = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight);
+  canvasW = Math.max(1, Math.round(img.naturalWidth * scale));
+  canvasH = Math.max(1, Math.round(img.naturalHeight * scale));
+  canvas.width = canvasW;
+  canvas.height = canvasH;
+  canvas.style.width = `${canvasW}px`;
+  canvas.style.height = `${canvasH}px`;
+  draw();
+}
+
+function draw() {
+  if (!img.naturalWidth || !canvasW || !canvasH) return;
+  ctx.drawImage(img, 0, 0, canvasW, canvasH);
+  const y = (lineY / frameH) * canvasH;
+  ctx.strokeStyle = '#00dcff';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0, y);
+  ctx.lineTo(canvasW, y);
+  ctx.stroke();
+}
+
+function canvasYToFrame(clientY) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleY = canvasH / rect.height;
+  const localY = (clientY - rect.top) * scaleY;
+  const clamped = Math.max(0, Math.min(canvasH - 1, localY));
+  return Math.max(1, Math.min(frameH - 1, Math.round((clamped / canvasH) * frameH)));
+}
+
+async function saveY(y) {
+  if (!SESSION_ID) return false;
+  const res = await fetch(`/session/${SESSION_ID}/chin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ y }),
+  });
+  return res.ok;
+}
+
+function showProgressUI() {
+  document.getElementById('bar').style.display = 'none';
+  progressEl.classList.add('active');
+  updateProgressUI(0, 'Starting…');
+}
+
+function updateProgressUI(pct, detail) {
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  progressPct.textContent = `${clamped}%`;
+  progressFill.style.width = `${clamped}%`;
+  progressDetail.textContent = detail || 'Processing…';
+}
+
+function startProgressPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    if (!SESSION_ID) return;
+    try {
+      const res = await fetch(`/session/${SESSION_ID}/scan-progress`);
+      if (!res.ok) return;
+      const data = await res.json();
+      updateProgressUI(data.pct, data.detail);
+      if (data.error) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        return;
+      }
+      if (data.done) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        updateProgressUI(100, 'Done');
+        window.parent.postMessage(
+          { type: 'scan-complete', sessionId: SESSION_ID },
+          '*',
+        );
+        setTimeout(() => {
+          const texture = encodeURIComponent(
+            `/sessions/${SESSION_ID}/albedo.png`,
+          );
+          window.location.href =
+            `/explorer/${SESSION_ID}?texture=${texture}&autostart=1`;
+        }, 600);
+      }
+    } catch (_) {
+      /* retry on next tick */
+    }
+  }, 200);
+}
+
+function pointerClientY(e) {
+  return e.touches ? e.touches[0].clientY : e.clientY;
+}
+
+function setLineFromEvent(e) {
+  lineY = canvasYToFrame(pointerClientY(e));
+  draw();
+}
+
+canvas.addEventListener('mousedown', (e) => {
+  e.preventDefault();
+  dragging = true;
+  setLineFromEvent(e);
+});
+window.addEventListener('mousemove', (e) => {
+  if (!dragging) return;
+  setLineFromEvent(e);
+});
+window.addEventListener('mouseup', () => {
+  if (!dragging) return;
+  dragging = false;
+  saveY(lineY);
+});
+
+canvas.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  dragging = true;
+  setLineFromEvent(e);
+}, { passive: false });
+window.addEventListener('touchmove', (e) => {
+  if (!dragging) return;
+  e.preventDefault();
+  setLineFromEvent(e);
+}, { passive: false });
+window.addEventListener('touchend', () => {
+  if (!dragging) return;
+  dragging = false;
+  saveY(lineY);
+});
+
+continueBtn.addEventListener('click', async () => {
+  continueBtn.disabled = true;
+  const ok = await saveY(lineY);
+  if (!ok) {
+    continueBtn.disabled = false;
+    document.getElementById('hint').textContent = 'Could not save. Try again.';
+    return;
+  }
+  showProgressUI();
+  try {
+    const start = await fetch(`/session/${SESSION_ID}/start-scan`, { method: 'POST' });
+    if (!start.ok) {
+      const err = await start.json().catch(() => ({}));
+      progressEl.classList.remove('active');
+      document.getElementById('bar').style.display = '';
+      continueBtn.disabled = false;
+      document.getElementById('hint').textContent =
+        err.detail || 'Could not start processing. Try again.';
+      return;
+    }
+    startProgressPolling();
+  } catch (_) {
+    progressEl.classList.remove('active');
+    document.getElementById('bar').style.display = '';
+    continueBtn.disabled = false;
+    document.getElementById('hint').textContent = 'Network error. Try again.';
+  }
+});
+
+img.onload = () => {
+  frameH = img.naturalHeight;
+  lineY = Math.round(frameH * 0.78);
+  layoutCanvas();
+  saveY(lineY);
+};
+img.onerror = () => {
+  document.getElementById('hint').textContent = 'Could not load frame.';
+  continueBtn.disabled = true;
+};
+img.src = FRAME_URL;
+
+window.addEventListener('resize', layoutCanvas);
+</script>
+</body>
+</html>

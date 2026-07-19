@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Runtime / local data
+sessions/
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Debug / local experiments
+dx_log*.csv
+debug_*
+compare_*
+edited_*
+dx_plot*.png
+test.mp4
+test_ui*.py
+
+# Local media (use docs/assets for published samples)
+*.mov
+*.mp4
+*.webm
+!docs/**
+
+# Large generated outputs in repo root
+final_slitscan*.png
+input_video*
