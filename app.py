@@ -1152,12 +1152,22 @@ app = gr.mount_gradio_app(
 )
 
 
-if __name__ == "__main__":
+def _launch_app(**kwargs):
+    """HF Gradio Spaces call demo.launch(); route that to the full FastAPI app."""
     import os
 
     import uvicorn
 
-    host = os.environ.get("HOST", "127.0.0.1")
+    host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "7860"))
-    print(f"[EyeWitness] http://{host}:{port}")
     uvicorn.run(app, host=host, port=port, reload=False)
+
+
+demo.launch = _launch_app
+
+
+if __name__ == "__main__":
+    import os
+
+    os.environ.setdefault("HOST", "127.0.0.1")
+    _launch_app()
