@@ -4,11 +4,11 @@ emoji: 👁
 colorFrom: gray
 colorTo: blue
 sdk: gradio
-sdk_version: 4.44.1
+sdk_version: 6.20.0
 app_file: app.py
 pinned: false
 license: mit
-short_description: Record a face video, slit-scan it, and explore the albedo sphere.
+short_description: Face video to slit-scan albedo sphere explorer.
 ---
 
 # EyeWitness
