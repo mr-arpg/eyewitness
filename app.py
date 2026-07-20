@@ -14,9 +14,10 @@ from pathlib import Path
 import cv2
 import gradio as gr
 import numpy as np
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import File, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from gradio.routes import App
 from pydantic import BaseModel
 
 from cylindrical_slitscan import Config, run
@@ -1007,7 +1008,7 @@ DARK_THEME = gr.themes.Base(
 )
 
 
-fastapi_app = FastAPI(title="EyeWitness")
+fastapi_app = App(title="EyeWitness")
 
 _CAPTURE_HEADERS = {
     "Permissions-Policy": "camera=(self), microphone=(self)",
@@ -1141,23 +1142,26 @@ fastapi_app.mount(
 
 demo = build_ui()
 demo.queue(default_concurrency_limit=2)
-application = gr.mount_gradio_app(
-    fastapi_app,
-    demo,
-    path="/",
-    theme=DARK_THEME,
-    css=CUSTOM_CSS,
-    js=SCAN_COMPLETE_JS,
-    allowed_paths=[str(ROOT), str(SESSIONS)],
-)
+_gradio_launch = demo.launch
+
+
+def launch_combined(*args, **kwargs):
+    """Launch Gradio and the custom routes in one server."""
+    kwargs["_app"] = fastapi_app
+    kwargs.setdefault("theme", DARK_THEME)
+    kwargs.setdefault("css", CUSTOM_CSS)
+    kwargs.setdefault("js", SCAN_COMPLETE_JS)
+    kwargs.setdefault("allowed_paths", [str(ROOT), str(SESSIONS)])
+    return _gradio_launch(*args, **kwargs)
+
+
+demo.launch = launch_combined
 
 
 if __name__ == "__main__":
     import os
 
-    import uvicorn
-
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "7860"))
     print(f"[EyeWitness] http://{host}:{port}")
-    uvicorn.run(application, host=host, port=port, reload=False)
+    demo.launch(server_name=host, server_port=port)
