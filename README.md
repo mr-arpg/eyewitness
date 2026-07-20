@@ -3,9 +3,9 @@ title: EyeWitness
 emoji: 👁
 colorFrom: gray
 colorTo: blue
-sdk: docker
-app_port: 7860
-suggested_hardware: cpu-basic
+sdk: gradio
+sdk_version: "6.20.0"
+app_file: app.py
 pinned: false
 license: mit
 short_description: Face video to slit-scan albedo sphere explorer.
@@ -15,9 +15,7 @@ short_description: Face video to slit-scan albedo sphere explorer.
 
 Record or import a face video, set a chin crop line, build a cylindrical slit-scan albedo map, and explore it in a navigable sphere.
 
-**Live demo:** this Hugging Face Space runs the full Gradio app on the free CPU tier.
-
-> **Space settings:** use **SDK = Docker** and **Hardware = CPU basic** (free). Do **not** use ZeroGPU — it only works with the Gradio SDK and this app needs custom FastAPI routes.
+**Live demo:** this Hugging Face Space runs the full Gradio app on the free tier (ZeroGPU / CPU).
 
 ## Run locally
 
