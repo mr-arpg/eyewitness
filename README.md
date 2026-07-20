@@ -3,9 +3,8 @@ title: EyeWitness
 emoji: 👁
 colorFrom: gray
 colorTo: blue
-sdk: gradio
-sdk_version: 6.20.0
-app_file: app.py
+sdk: docker
+app_port: 7860
 pinned: false
 license: mit
 short_description: Face video to slit-scan albedo sphere explorer.
