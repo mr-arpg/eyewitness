@@ -11,6 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
+import spaces
 import cv2
 import gradio as gr
 import numpy as np
@@ -28,6 +29,11 @@ SESSIONS.mkdir(exist_ok=True)
 EXPLORER_SRC = ROOT / "sphere_explorer.html"
 CHIN_PICKER_SRC = ROOT / "chin_picker.html"
 VIDEO_CAPTURE_SRC = ROOT / "video_capture.html"
+
+
+@spaces.GPU(duration=1)
+def zerogpu_startup_check() -> None:
+    """Registered no-op required by the free ZeroGPU runtime."""
 
 
 # ---------------------------------------------------------------------------
@@ -918,6 +924,7 @@ def build_ui() -> gr.Blocks:
             elem_classes="fu-sr-only",
             label="scan_signal",
         )
+        zerogpu_probe = gr.Button("ZeroGPU probe", visible=False)
 
         with gr.Column(elem_classes="fu-app-shell"):
             stage_upload = gr.Column(
@@ -976,6 +983,7 @@ def build_ui() -> gr.Blocks:
                 loader,
             ],
         )
+        zerogpu_probe.click(zerogpu_startup_check, inputs=None, outputs=None)
 
     return demo
 
