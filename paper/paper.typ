@@ -99,6 +99,52 @@ virtual world.
   ],
 ) <fig-albedo>
 
+= EyeWitness web application
+
+The pipeline and sphere explorer are wrapped in *EyeWitness*, a browser-based
+Gradio application that guides the user from capture to exploration without
+command-line tools. The flow has four stages (@fig-app).
+
+#figure(
+  grid(
+    columns: (1fr, 1fr),
+    column-gutter: 10pt,
+    row-gutter: 8pt,
+    [
+      #image("figures/app1.png", width: 100%)
+      #v(0.25em)
+      #text(size: 8.5pt)[
+        *(1) Capture.* Record (3 s countdown) or import a video.
+      ]
+    ],
+    [
+      #image("figures/app2.png", width: 100%)
+      #v(0.25em)
+      #text(size: 8.5pt)[
+        *(2) Lower limit.* Drag the chin line; Otsu may include the upper body.
+      ]
+    ],
+    [
+      #image("figures/app3.png", width: 100%)
+      #v(0.25em)
+      #text(size: 8.5pt)[
+        *(3) Exploration.* Navigate inside the head with *WASD* and mouse look.
+      ]
+    ],
+    [
+      #image("figures/app4.png", width: 100%)
+      #v(0.25em)
+      #text(size: 8.5pt)[
+        *(4) Pause & export.* *Esc* shows the albedo thumbnail; click to download.
+      ]
+    ],
+  ),
+  caption: [
+    EyeWitness workflow: capture, manual lower limit, interior exploration, and
+    albedo export from the pause screen.
+  ],
+) <fig-app>
+
 The viewer is a single HTML page using *Three.js*@threejs (r160) and
 *WebGL*@webgl. The albedo map is loaded as an sRGB texture on the inner surface
 of a sphere (radius 120, 96×64 segments). The experience is confined to the
@@ -112,10 +158,10 @@ the centre.
 *End-to-end flow:* capture (subject spins, green collar, static camera) → admin
 sets lower limit on reference frame → per-frame tonal edit + Otsu + centering →
 green-dot tracking yields $dif x$ → columns accumulated → 2:1 albedo map
-exported → Three.js sphere explorer (interior only).
-
-Source code is publicly available on GitHub. For the first physical
-implementation we propose a *motorised rotating platform* with constant
+exported → EyeWitness web app (record/import, chin line, processing, sphere
+explorer) → interior navigation with downloadable albedo on pause. Source code
+and an online demo are publicly available on GitHub and Hugging Face Spaces.
+For the first physical implementation we propose a *motorised rotating platform* with constant
 angular velocity. That makes the green markers and optical-flow tracking
 unnecessary: the pipeline's fixed-interval mode emits one column every $N$
 frames from the known rotation period and frame rate. The participant simply
