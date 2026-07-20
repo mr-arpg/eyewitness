@@ -655,9 +655,14 @@ html, body {
 }
 
 .fu-app-shell {
-  position: fixed;
-  inset: 0;
-  overflow: hidden;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  min-height: 100vh !important;
+  min-height: 100dvh !important;
+  overflow: hidden !important;
 }
 
 .fu-stage {
@@ -1156,6 +1161,7 @@ _gradio_launch = demo.launch
 def launch_combined(*args, **kwargs):
     """Launch Gradio and the custom routes in one server."""
     kwargs["_app"] = fastapi_app
+    kwargs.setdefault("ssr_mode", False)
     kwargs.setdefault("theme", DARK_THEME)
     kwargs.setdefault("css", CUSTOM_CSS)
     kwargs.setdefault("js", SCAN_COMPLETE_JS)
