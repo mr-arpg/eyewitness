@@ -105,6 +105,7 @@
 const params = new URLSearchParams(location.search);
 const SESSION_ID = params.get('session') || '';
 const FRAME_URL = params.get('frame') || '';
+const INITIAL_Y = Number(params.get('y')) || 0;
 const canvas = document.getElementById('cv');
 const ctx = canvas.getContext('2d');
 const continueBtn = document.getElementById('continue');
@@ -191,6 +192,11 @@ function startProgressPolling() {
       if (data.error) {
         clearInterval(pollTimer);
         pollTimer = null;
+        progressEl.classList.remove('active');
+        document.getElementById('bar').style.display = '';
+        continueBtn.disabled = false;
+        document.getElementById('hint').textContent =
+          data.detail || 'Processing failed. Adjust the chin line and try again.';
         return;
       }
       if (data.done) {
@@ -286,7 +292,9 @@ continueBtn.addEventListener('click', async () => {
 
 img.onload = () => {
   frameH = img.naturalHeight;
-  lineY = Math.round(frameH * 0.78);
+  lineY = INITIAL_Y > 0 && INITIAL_Y < frameH
+    ? Math.round(INITIAL_Y)
+    : Math.round(frameH * 0.78);
   layoutCanvas();
   saveY(lineY);
 };

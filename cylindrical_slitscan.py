@@ -141,7 +141,7 @@ class Config:
     TOP_WALL_S_MAX = 55
     TOP_WALL_MAX_ROW_FRACTION = 0.0
     TOP_WALL_CLEAR_RUN = 5        # clear rows required to confirm the head
-    TOP_WALL_SCAN_FRACTION = 0.25 # inspect only the upper part of the panorama
+    TOP_WALL_SCAN_FRACTION = 0.90 # inspect up to 90% height for zoomed-out shots
     # "White" tape test in HSV: bright (high Value) + washed-out (low Sat).
     # The tape reads V~195+, S~5-35; skin reads V<160 with S~90-140, so these
     # thresholds give a wide margin against bright/specular skin highlights.
@@ -185,15 +185,71 @@ def preprocess_for_otsu_segmentation(frame_bgr, cfg):
     return np.clip(contrasted, 0.0, 255.0).astype(np.uint8)
 
 
+def _wall_cleanliness_score(lab_rows):
+    """Higher score = brighter and closer to neutral (achromatic) wall."""
+    chroma_from_neutral = np.hypot(
+        lab_rows[:, 1] - 128.0, lab_rows[:, 2] - 128.0
+    )
+    return lab_rows[:, 0] - 1.8 * chroma_from_neutral
+
+
+def estimate_background_field(lab, cfg):
+    """Estimate a 2D (H, W, 3) Lab background model across the frame.
+
+    Samples both left and right margins (stepping inward if an outer border
+    contains a doorframe/curtain in a zoomed-out room shot), smooths each
+    vertical profile, and linearly interpolates horizontally to track uneven
+    room lighting across wide backgrounds.
+    """
+    h, w = lab.shape[:2]
+    sw = max(8, int(round(w * cfg.BACKGROUND_SAMPLE_FRACTION)))
+    sw_inner = min(w // 4, sw * 2)
+    stride = max(1, sw // 16)
+
+    bg_l = np.median(lab[:, :sw:stride], axis=1)
+    bg_r = np.median(lab[:, w - sw::stride], axis=1)
+
+    if sw_inner > sw + 4:
+        inner_l = np.median(lab[:, sw:sw_inner:stride], axis=1)
+        inner_r = np.median(lab[:, w - sw_inner:w - sw:stride], axis=1)
+        if_better_l = (
+            _wall_cleanliness_score(inner_l) - _wall_cleanliness_score(bg_l)
+        ) > 25.0
+        if_better_r = (
+            _wall_cleanliness_score(inner_r) - _wall_cleanliness_score(bg_r)
+        ) > 25.0
+        bg_l = np.where(if_better_l[:, None], inner_l, bg_l)
+        bg_r = np.where(if_better_r[:, None], inner_r, bg_r)
+
+    score_l = _wall_cleanliness_score(bg_l)
+    score_r = _wall_cleanliness_score(bg_r)
+    bg_l = np.where((score_r - score_l)[:, None] > 25.0, bg_r, bg_l)
+    bg_r = np.where((score_l - score_r)[:, None] > 25.0, bg_l, bg_r)
+
+    blur_size = max(1, int(cfg.BACKGROUND_PROFILE_BLUR))
+    if blur_size % 2 == 0:
+        blur_size += 1
+    bg_l = cv2.GaussianBlur(
+        bg_l.reshape(h, 1, 3), (1, blur_size), 0
+    ).reshape(h, 3)
+    bg_r = cv2.GaussianBlur(
+        bg_r.reshape(h, 1, 3), (1, blur_size), 0
+    ).reshape(h, 3)
+
+    alpha = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :, None]
+    return bg_l[:, None, :] * (1.0 - alpha) + bg_r[:, None, :] * alpha
+
+
 def build_subject_mask(frame_bgr, cfg):
     """Build the segmentation mask using Lab background distance or Otsu.
 
-    The default method estimates the background colour independently for each
-    image row from the clean left edge. This models the vertical illumination
-    gradient and makes skin/background separation depend on colour distance,
-    not only grayscale brightness. It is applied only to the analysis copy;
-    slit-scan pixels always retain the original video colours.
+    The default method models a 2D Lab background field from clean side margins
+    and treats pixels brighter than the background with near-zero chromaticity
+    difference as illuminated wall (lens vignette / room spotlight) rather than
+    foreground. Applied only to the analysis copy; slit-scan pixels always
+    retain the original video colours.
     """
+    h, w = frame_bgr.shape[:2]
     blurred = cv2.GaussianBlur(frame_bgr, cfg.GAUSSIAN_KERNEL, 0)
 
     if cfg.SEGMENTATION_METHOD in ("otsu", "enhanced_otsu"):
@@ -206,22 +262,24 @@ def build_subject_mask(frame_bgr, cfg):
         )
     elif cfg.SEGMENTATION_METHOD == "background":
         lab = cv2.cvtColor(blurred, cv2.COLOR_BGR2LAB).astype(np.float32)
-        h, w = lab.shape[:2]
-        sample_width = max(8, int(round(w * cfg.BACKGROUND_SAMPLE_FRACTION)))
+        bg_field = estimate_background_field(lab, cfg)
 
-        # Median colour of the clean left border for every row, then smooth
-        # vertically to suppress compression noise and local shadows.
-        background_profile = np.median(lab[:, :sample_width], axis=1)
-        blur_size = max(1, int(cfg.BACKGROUND_PROFILE_BLUR))
-        if blur_size % 2 == 0:
-            blur_size += 1
-        background_profile = cv2.GaussianBlur(
-            background_profile.reshape(h, 1, 3), (1, blur_size), 0
-        ).reshape(h, 3)
-
-        colour_distance = np.linalg.norm(
-            lab - background_profile[:, None, :], axis=2
+        # Only darkening (L < bg_L) or chromatic difference counts as subject;
+        # achromatic pixels brighter than the margins are lit white wall.
+        d_dark = np.maximum(0.0, bg_field[:, :, 0] - lab[:, :, 0])
+        d_chroma = np.hypot(
+            lab[:, :, 1] - bg_field[:, :, 1],
+            lab[:, :, 2] - bg_field[:, :, 2],
         )
+        achromatic_wall_shade = (
+            (d_chroma < 6.5)
+            & (lab[:, :, 0] > 120.0)
+            & (bg_field[:, :, 0] > 135.0)
+        )
+        d_dark = np.where(
+            achromatic_wall_shade, np.maximum(0.0, d_dark - 10.0), d_dark
+        )
+        colour_distance = np.hypot(d_dark, 1.6 * d_chroma)
         mask = np.where(
             colour_distance >= cfg.BACKGROUND_DISTANCE_THRESHOLD, 255, 0
         ).astype(np.uint8)
@@ -235,41 +293,87 @@ def build_subject_mask(frame_bgr, cfg):
             f"Unknown segmentation method: {cfg.SEGMENTATION_METHOD!r}"
         )
 
+    close_kx = max(9, min(int(cfg.MORPH_CLOSE_KERNEL[0]), min(h, w) // 32))
+    close_ky = max(9, min(int(cfg.MORPH_CLOSE_KERNEL[1]), min(h, w) // 32))
     close_kernel = cv2.getStructuringElement(
-        cv2.MORPH_ELLIPSE, cfg.MORPH_CLOSE_KERNEL
+        cv2.MORPH_ELLIPSE, (close_kx, close_ky)
     )
     return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, close_kernel)
 
 
 def largest_subject_contour(mask, cfg):
     """Return the largest valid external foreground contour, or None."""
+    h, w = mask.shape[:2]
+    min_area = max(40, min(int(cfg.MIN_CONTOUR_AREA), int(h * w * 0.00025)))
     contours, _ = cv2.findContours(
         mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
     )
     if not contours:
         return None
     contour = max(contours, key=cv2.contourArea)
-    if cv2.contourArea(contour) < cfg.MIN_CONTOUR_AREA:
+    if cv2.contourArea(contour) < min_area:
         return None
     return contour
 
 
-def head_subject_contour(mask, cfg):
-    """Return the topmost substantial external contour (the head).
+def head_subject_contour(mask, cfg, center_col=None, lower_limit=None):
+    """Return the head contour, robust to zoomed-out framing and edge clutter.
 
-    In this capture the bare torso is a separate Otsu contour and can have
-    greater area than the head, so "largest contour" is not a valid head rule.
+    When `lower_limit` (chin line) is provided, only foreground above that row
+    is considered and contours reaching down toward the chin near `center_col`
+    are preferred over detached wall/corner artifacts higher up in the room.
     """
+    h, w = mask.shape[:2]
+    if center_col is None:
+        center_col = w / 2.0
+
+    work_mask = mask
+    if lower_limit is not None:
+        ly = min(max(int(lower_limit), 1), h)
+        work_mask = np.zeros_like(mask)
+        work_mask[:ly, :] = mask[:ly, :]
+    else:
+        ly = h
+
+    min_area = max(40, min(int(cfg.MIN_CONTOUR_AREA), int(ly * w * 0.00025)))
     contours, _ = cv2.findContours(
-        mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        work_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
     )
-    valid = [
-        contour for contour in contours
-        if cv2.contourArea(contour) >= cfg.MIN_CONTOUR_AREA
-    ]
+    valid = [c for c in contours if cv2.contourArea(c) >= min_area]
     if not valid:
         return None
-    return min(valid, key=lambda contour: cv2.boundingRect(contour)[1])
+
+    # Ignore objects stuck exclusively in the far left/right 8% frame borders
+    # whenever any interior contour exists.
+    margin_x = int(round(w * 0.08))
+    interior = [
+        c for c in valid
+        if (cv2.boundingRect(c)[0] + cv2.boundingRect(c)[2] > margin_x)
+        and (cv2.boundingRect(c)[0] < w - margin_x)
+    ]
+    pool = interior if interior else valid
+
+    if lower_limit is not None:
+        reach_tol = max(30, int(round(ly * 0.18)))
+        reaching = [
+            c for c in pool
+            if (cv2.boundingRect(c)[1] + cv2.boundingRect(c)[3]) >= (ly - reach_tol)
+        ]
+        if reaching:
+            pool = reaching
+        # Among chin-connected (or interior) contours, pick the substantial
+        # one horizontally aligned with center_col.
+        max_area = max(cv2.contourArea(c) for c in pool)
+        substantial = [c for c in pool if cv2.contourArea(c) >= 0.2 * max_area]
+        return min(
+            substantial,
+            key=lambda c: abs(
+                (cv2.boundingRect(c)[0] + cv2.boundingRect(c)[2] * 0.5)
+                - float(center_col)
+            ),
+        )
+
+    return min(pool, key=lambda contour: cv2.boundingRect(contour)[1])
 
 
 def contour_top(contour):
@@ -297,13 +401,19 @@ def compute_subject_centroid(frame_bgr, cfg):
 
 
 def compute_head_region(
-    frame_bgr, cfg, center_col=None, band_height=None, fixed_limits=None
+    frame_bgr,
+    cfg,
+    center_col=None,
+    band_height=None,
+    fixed_limits=None,
+    lower_limit=None,
 ):
     """Return the head-only centroid, mask, contour and vertical limits.
 
     Without `fixed_limits`, the upper limit is detected from the current
-    frame. With `(upper, lower)`, the Otsu mask itself is clipped to that
-    absolute band before contour selection and centroid calculation.
+    frame (constrained above `lower_limit` when known). With `(upper, lower)`,
+    the mask is clipped to that absolute band and contours near `center_col`
+    are tracked so zoomed-out room clutter on the sides cannot steal focus.
     """
     h, w = frame_bgr.shape[:2]
     if center_col is None:
@@ -313,14 +423,22 @@ def compute_head_region(
 
     mask = build_subject_mask(frame_bgr, cfg)
     if fixed_limits is None:
-        subject_contour = head_subject_contour(mask, cfg)
+        subject_contour = head_subject_contour(
+            mask, cfg, center_col=center_col, lower_limit=lower_limit
+        )
         if subject_contour is None:
             return None, mask, None, None
         head_top = contour_top(subject_contour)
-        head_bottom = min(head_top + int(band_height), h)
+        if lower_limit is not None:
+            head_bottom = min(max(int(lower_limit), head_top + 1), h)
+        else:
+            head_bottom = min(head_top + int(band_height), h)
     else:
         head_top = min(max(int(fixed_limits[0]), 0), h)
         head_bottom = min(max(int(fixed_limits[1]), head_top), h)
+
+    band_h = max(1, head_bottom - head_top)
+    min_area = max(30, min(int(cfg.MIN_CONTOUR_AREA), int(band_h * band_h * 0.04)))
 
     head_mask = np.zeros_like(mask)
     head_mask[head_top:head_bottom, :] = mask[head_top:head_bottom, :]
@@ -328,12 +446,20 @@ def compute_head_region(
     contours, _ = cv2.findContours(
         head_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
     )
-    if not contours:
+    valid = [c for c in contours if cv2.contourArea(c) >= min_area]
+    if not valid:
         return None, result_mask, None, (head_top, head_bottom)
 
-    contour = max(contours, key=cv2.contourArea)
-    if cv2.contourArea(contour) < cfg.MIN_CONTOUR_AREA:
-        return None, result_mask, contour, (head_top, head_bottom)
+    max_dist = max(band_h * 1.6, w * 0.25)
+    near = [
+        c for c in valid
+        if abs(
+            (cv2.boundingRect(c)[0] + cv2.boundingRect(c)[2] * 0.5)
+            - float(center_col)
+        ) <= max_dist
+    ]
+    candidates = near if near else valid
+    contour = max(candidates, key=cv2.contourArea)
 
     M = cv2.moments(contour)
     if abs(M["m00"]) < 1e-6:
@@ -615,7 +741,10 @@ def face_flow_region(frame_bgr, cfg, fixed_limits=None):
     region[:, :keep_from] = 0
     region[:, keep_to:] = 0
 
-    erode = int(cfg.FACE_FLOW_EDGE_ERODE)
+    erode = min(
+        int(cfg.FACE_FLOW_EDGE_ERODE),
+        max(1, (keep_to - keep_from) // 5),
+    )
     if erode > 0:
         kernel = cv2.getStructuringElement(
             cv2.MORPH_ELLIPSE, (2 * erode + 1, 2 * erode + 1)
@@ -766,39 +895,90 @@ def extract_head_column(centered, center_col, head_top, crop_height, cfg):
     return crop
 
 
-def trim_panorama_top_wall(panorama, cfg):
-    """Crop to the minimum common head height across the panorama.
+def trim_panorama_top_wall(panorama, cfg, fg_panorama=None):
+    """Crop white/background wall from the top of the panorama across all scales.
 
-    Lab foreground segmentation is intentionally permissive and can classify
-    an illuminated wall as subject. At export time the wall is more reliably
-    identified by its high value and low saturation. We scan only the upper
-    quarter and cut at the first sustained row where no column is wall.
+    Combines the per-column Lab foreground mask (`fg_panorama`, which handles
+    warm/cool indoor white balance and dim auto-exposure) with HSV bright-wall
+    detection (which also clears bright wall valleys between hair strands).
     """
+    h, w = panorama.shape[:2]
+    if h < 4 or w < 1:
+        return panorama, 0
+
     hsv = cv2.cvtColor(panorama, cv2.COLOR_BGR2HSV)
     saturation = hsv[:, :, 1]
     value = hsv[:, :, 2]
-    wall = (
+    hsv_wall = (
         (value >= int(cfg.TOP_WALL_V_MIN))
         & (saturation <= int(cfg.TOP_WALL_S_MAX))
     )
-    wall_fraction = wall.mean(axis=1)
 
-    scan_rows = max(
-        int(cfg.TOP_WALL_CLEAR_RUN),
-        int(round(panorama.shape[0] * cfg.TOP_WALL_SCAN_FRACTION)),
-    )
-    scan_rows = min(scan_rows, panorama.shape[0])
-    clear_run = max(1, int(cfg.TOP_WALL_CLEAR_RUN))
-    run = 0
-    for row in range(scan_rows):
-        if wall_fraction[row] <= cfg.TOP_WALL_MAX_ROW_FRACTION:
-            run += 1
-            if run >= clear_run:
-                trim_rows = row - clear_run + 1
-                return panorama[trim_rows:, :], trim_rows
-        else:
-            run = 0
-    return panorama, 0
+    if fg_panorama is not None and fg_panorama.shape[:2] == (h, w):
+        wall = (fg_panorama == 0) | hsv_wall
+    else:
+        wall = hsv_wall.copy()
+        lab = cv2.cvtColor(panorama, cv2.COLOR_BGR2LAB).astype(np.float32)
+        top_med = np.median(lab[:max(1, min(3, h)), :, :], axis=(0, 1))
+        top_std = float(np.std(lab[0, :, 0]))
+        if top_med[0] > 120.0 and top_std < 22.0:
+            d_dark = np.maximum(0.0, top_med[0] - lab[:, :, 0])
+            d_chroma = np.hypot(
+                lab[:, :, 1] - top_med[1], lab[:, :, 2] - top_med[2]
+            )
+            wall |= (
+                np.hypot(d_dark, 1.6 * d_chroma)
+                < float(cfg.BACKGROUND_DISTANCE_THRESHOLD)
+            )
+
+    clear_run = min(int(cfg.TOP_WALL_CLEAR_RUN), max(2, h // 25))
+    scan_rows = max(clear_run, int(round(h * float(cfg.TOP_WALL_SCAN_FRACTION))))
+    scan_rows = min(scan_rows, h)
+
+    # Find where the head begins in each column (first sustained non-wall run).
+    crown_rows = np.zeros(w, dtype=np.int32)
+    for col_idx in range(w):
+        run_len = 0
+        found = scan_rows
+        col_wall = wall[:scan_rows, col_idx]
+        for row_idx in range(scan_rows):
+            if not col_wall[row_idx]:
+                run_len += 1
+                if run_len >= clear_run:
+                    found = row_idx - clear_run + 1
+                    break
+            else:
+                run_len = 0
+        crown_rows[col_idx] = found
+
+    med_crown = int(np.median(crown_rows))
+    max_crown = int(np.max(crown_rows))
+    est_head_h = max(1, h - med_crown)
+
+    # Normal spin: trim to the lowest crown so no column retains wall.
+    # Outlier dip (e.g. ducking to press Stop): cap global trim so the head is
+    # preserved, then vertically stretch only the dipped outlier columns.
+    if max_crown - med_crown <= int(round(0.32 * est_head_h)) and max_crown < h - clear_run:
+        trim_rows = max_crown
+    else:
+        p95 = int(np.percentile(crown_rows, 95))
+        trim_rows = min(p95, med_crown + int(round(0.28 * est_head_h)), h - clear_run)
+        trim_rows = max(0, trim_rows)
+
+    trimmed = panorama[trim_rows:, :].copy()
+    new_h = trimmed.shape[0]
+    if new_h >= 4 and max_crown > trim_rows:
+        for col_idx in range(w):
+            extra = int(crown_rows[col_idx]) - trim_rows
+            if 0 < extra < new_h - 2:
+                valid_slice = trimmed[extra:, col_idx : col_idx + 1]
+                trimmed[:, col_idx : col_idx + 1] = cv2.resize(
+                    valid_slice,
+                    (1, new_h),
+                    interpolation=cv2.INTER_LINEAR,
+                )
+
+    return trimmed, int(trim_rows)
 
 
 # ----------------------------------------------------------------------------
@@ -844,6 +1024,49 @@ def open_video(path):
     return cap
 
 
+def _probe_video_and_sample_frames(path, max_samples=8):
+    """Return `(total_frames, sample_frames)` safely for both MP4/MOV and WebM.
+
+    Browser MediaRecorder `.webm` streams lack a seek index and report negative
+    or huge `CAP_PROP_FRAME_COUNT`; seeking on them breaks VP9 reference frames.
+    When the header count is invalid or the file is `.webm`, we count via a
+    single sequential `grab()` pass without ever seeking backwards.
+    """
+    cap = open_video(path)
+    raw_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    ext = os.path.splitext(str(path))[1].lower()
+    seekable = (0 < raw_total < 1_000_000) and ext != ".webm"
+
+    samples = []
+    if seekable:
+        indices = sorted({
+            int(round(i * (raw_total - 1) / max(1, max_samples - 1)))
+            for i in range(min(max_samples, raw_total))
+        })
+        for idx in indices:
+            if idx > 0:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+            ok, frame = cap.read()
+            if ok and frame is not None:
+                samples.append(frame)
+        cap.release()
+        if samples:
+            return raw_total, samples
+        # Fallback to sequential scan if container seeking failed.
+        cap = open_video(path)
+
+    count = 0
+    sample_stride = 20
+    while cap.grab():
+        if count == 0 or (count % sample_stride == 0 and len(samples) < max_samples):
+            ok, frame = cap.retrieve()
+            if ok and frame is not None:
+                samples.append(frame)
+        count += 1
+    cap.release()
+    return count, samples
+
+
 def write_image(path, image):
     """Write an image safely when a Windows path contains Unicode characters."""
     extension = os.path.splitext(str(path))[1] or ".png"
@@ -867,12 +1090,16 @@ def run(cfg, progress_callback=None):
     ``progress_callback(frame, total_frames)`` is optional and lets frontends
     report real progress while the CPU-heavy frame loop is running.
     """
-    cap = open_video(cfg.INPUT_VIDEO)
+    total_frames, sample_frames = _probe_video_and_sample_frames(
+        cfg.INPUT_VIDEO, max_samples=8
+    )
+    if not sample_frames:
+        raise IOError("Could not read the first frame.")
+    first_frame = sample_frames[0]
 
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     if progress_callback is not None:
         progress_callback(0, total_frames)
-    print(f"[info] Opened '{cfg.INPUT_VIDEO}' ({total_frames} frames reported).")
+    print(f"[info] Opened '{cfg.INPUT_VIDEO}' ({total_frames} frames).")
     seg_extra = ""
     if cfg.SEGMENTATION_METHOD == "background":
         seg_extra = f" (distance={cfg.BACKGROUND_DISTANCE_THRESHOLD})"
@@ -885,22 +1112,46 @@ def run(cfg, progress_callback=None):
     print(f"[info] Segmentation method: {cfg.SEGMENTATION_METHOD}{seg_extra}")
     print(f"[info] Rotation tracking: {cfg.TRACKING_METHOD}")
 
-    # Lock the vertical crop once. Horizontal centering never changes y, so
-    # these absolute frame coordinates remain valid for the complete video.
-    ret, first_frame = cap.read()
-    if not ret:
-        raise IOError("Could not read the first frame.")
-    first_centroid, _, _, first_limits = compute_head_region(first_frame, cfg)
-    if first_limits is None:
+    # Resolve any externally supplied lower limit (e.g. UI chin line) BEFORE
+    # locking the upper limit so head detection ignores torso/shirt below chin
+    # and detached ceiling/corner clutter in zoomed-out shots.
+    known_lower = None
+    if cfg.CROP_HEAD and cfg.FIXED_LOWER_Y is not None:
+        known_lower = min(max(int(cfg.FIXED_LOWER_Y), 2), first_frame.shape[0])
+
+    sample_tops = []
+    first_centroid = None
+    ref_sample_cx = first_frame.shape[1] // 2
+    for idx, sframe in enumerate(sample_frames):
+        s_centroid, _, _, s_limits = compute_head_region(
+            sframe,
+            cfg,
+            center_col=ref_sample_cx,
+            lower_limit=known_lower,
+        )
+        if idx == 0:
+            first_centroid = s_centroid
+        if s_centroid is not None:
+            ref_sample_cx = int(round(s_centroid[0]))
+        if s_limits is not None:
+            sample_tops.append(int(s_limits[0]))
+
+    if not sample_tops:
         if cfg.CROP_HEAD:
-            raise RuntimeError("Could not detect the head in the first frame.")
+            raise RuntimeError("Could not detect the head in the video.")
         detected_first_top = 0
     else:
-        detected_first_top = int(first_limits[0])
-    fixed_upper = max(0, detected_first_top - int(cfg.UPPER_LIMIT_PADDING))
+        detected_first_top = int(min(sample_tops))
+
+    if known_lower is not None and known_lower > detected_first_top:
+        est_h = known_lower - detected_first_top
+        upper_pad = min(int(cfg.UPPER_LIMIT_PADDING), max(2, est_h // 15))
+    else:
+        upper_pad = int(cfg.UPPER_LIMIT_PADDING)
+    fixed_upper = max(0, detected_first_top - upper_pad)
 
     first_tape = None
-    if cfg.CROP_HEAD:
+    if cfg.CROP_HEAD and known_lower is None:
         first_centered, first_center_col = center_frame_on_centroid(
             first_frame, first_centroid, cfg
         )
@@ -908,21 +1159,18 @@ def run(cfg, progress_callback=None):
             first_centered, first_center_col, cfg,
             known_head_top=detected_first_top,
         )
-    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
 
-    fixed_lower = None
-    if cfg.CROP_HEAD and cfg.FIXED_LOWER_Y is not None:
-        fixed_lower = int(cfg.FIXED_LOWER_Y)
-    elif cfg.CROP_HEAD and cfg.MANUAL_HEAD_HEIGHT is not None:
+    fixed_lower = known_lower
+    if cfg.CROP_HEAD and fixed_lower is None and cfg.MANUAL_HEAD_HEIGHT is not None:
         fixed_lower = fixed_upper + int(cfg.MANUAL_HEAD_HEIGHT)
 
     if cfg.CROP_HEAD and cfg.SELECT_LOWER_LIMIT and fixed_lower is None:
-        cap.set(cv2.CAP_PROP_POS_MSEC, cfg.SELECT_LIMIT_TIME * 1000.0)
-        ret, reference_frame = cap.read()
+        ref_cap = open_video(cfg.INPUT_VIDEO)
+        ref_cap.set(cv2.CAP_PROP_POS_MSEC, cfg.SELECT_LIMIT_TIME * 1000.0)
+        ret, reference_frame = ref_cap.read()
+        ref_cap.release()
         if not ret:
-            raise IOError(
-                f"Could not read reference frame at {cfg.SELECT_LIMIT_TIME:.2f}s."
-            )
+            reference_frame = first_frame
         selected = select_head_lower_limit(
             reference_frame, cfg, timestamp=cfg.SELECT_LIMIT_TIME,
             fixed_upper=fixed_upper,
@@ -933,7 +1181,6 @@ def run(cfg, progress_callback=None):
                   f"{cfg.SELECT_LIMIT_TIME:.2f}s: y={fixed_lower}px.")
         else:
             print("[info] Manual selection cancelled; using automatic tape detection.")
-        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
 
     if not cfg.CROP_HEAD:
         fixed_upper = 0
@@ -960,13 +1207,20 @@ def run(cfg, progress_callback=None):
         print(
             f"[info] Fixed crop limits: upper y={fixed_upper}px "
             f"(detected {detected_first_top}px, padding "
-            f"{cfg.UPPER_LIMIT_PADDING}px), lower y={fixed_lower}px, "
+            f"{upper_pad}px), lower y={fixed_lower}px, "
             f"height={crop_height}px."
         )
     print(f"[info] Head-only centroid with continuity "
-          f"(max {cfg.CENTROID_MAX_STEP} px/frame).")
+          f"(base step {cfg.CENTROID_MAX_STEP} px/frame).")
 
-    columns = []                # accumulated vertical slices
+    # Open a fresh sequential reader from frame 0 (never seek backwards, so
+    # browser MediaRecorder WebM VP8/VP9 files decode every frame cleanly).
+    cap = open_video(cfg.INPUT_VIDEO)
+
+    columns = []                # accumulated vertical slices (subject present)
+    fg_columns = []             # matching foreground-mask columns
+    all_columns = []            # fallback if subject mask is sparse everywhere
+    all_fg_columns = []
     accumulated_rotation = 0.0  # signed running sum of delta_x
     prev_gray = None            # previous RAW grayscale frame (never centered)
     prev_pts = None             # previous green-dot points in RAW coordinates
@@ -981,13 +1235,18 @@ def run(cfg, progress_callback=None):
 
         frame_idx += 1
         if progress_callback is not None:
-            progress_callback(frame_idx, total_frames)
+            progress_callback(frame_idx, max(total_frames, frame_idx))
 
         # --- Stage 1: head centroid + continuous centering ------------------
+        frame_h, frame_w = frame.shape[:2]
         band_h = crop_height if crop_height is not None else cfg.HEAD_CENTROID_BAND
         otsu_limits = (fixed_upper, fixed_lower) if cfg.CROP_HEAD else None
-        raw_centroid, _, _, _ = compute_head_region(
-            frame, cfg, center_col=frame.shape[1] // 2, band_height=band_h,
+        ref_cx = int(round(smooth_cx)) if smooth_cx is not None else (frame_w // 2)
+        raw_centroid, head_mask, head_contour, _ = compute_head_region(
+            frame,
+            cfg,
+            center_col=ref_cx,
+            band_height=band_h,
             fixed_limits=otsu_limits,
         )
         raw_cx = raw_centroid[0] if raw_centroid is not None else None
@@ -1003,7 +1262,17 @@ def run(cfg, progress_callback=None):
         if raw_cx is not None:
             prev_raw_cx = raw_cx
 
-        smooth_cx = smooth_centroid_cx(raw_cx, smooth_cx, cfg.CENTROID_MAX_STEP)
+        step_limit = max(float(cfg.CENTROID_MAX_STEP), frame_w * 0.008)
+        smooth_cx = smooth_centroid_cx(raw_cx, smooth_cx, step_limit)
+        if (
+            smooth_cx is not None
+            and head_contour is not None
+            and raw_cx is not None
+        ):
+            hx, _, hw, _ = cv2.boundingRect(head_contour)
+            if hw >= 6 and abs(raw_cx - smooth_cx) <= max(hw * 1.5, frame_w * 0.15):
+                smooth_cx = min(max(smooth_cx, hx + 0.25 * hw), hx + 0.75 * hw)
+
         if smooth_cx is None:
             centroid = None
         else:
@@ -1011,14 +1280,45 @@ def run(cfg, progress_callback=None):
             centroid = (smooth_cx, cy)
         centered, center_col = center_frame_on_centroid(frame, centroid, cfg)
 
+        def _extract_fg_slice():
+            src_x = int(round(smooth_cx)) if smooth_cx is not None else center_col
+            src_x = min(max(src_x, 0), frame_w - 1)
+            x0 = max(0, src_x - 1)
+            x1 = min(frame_w, src_x + 2)
+            if cfg.CROP_HEAD:
+                y0 = min(max(fixed_upper, 0), frame_h)
+                y1 = min(y0 + crop_height, frame_h)
+                fg_slice = head_mask[y0:y1, x0:x1].max(axis=1, keepdims=True)
+                if fg_slice.shape[0] < crop_height:
+                    pad = np.zeros(
+                        (crop_height - fg_slice.shape[0], 1), dtype=np.uint8
+                    )
+                    fg_slice = np.vstack([fg_slice, pad])
+                if cfg.SLICE_WIDTH > 1:
+                    fg_slice = np.repeat(fg_slice, cfg.SLICE_WIDTH, axis=1)
+                return fg_slice
+            fg_slice = head_mask[:, x0:x1].max(axis=1, keepdims=True)
+            if cfg.SLICE_WIDTH > 1:
+                fg_slice = np.repeat(fg_slice, cfg.SLICE_WIDTH, axis=1)
+            return fg_slice
+
         def emit_column():
             """Append one (head-cropped, if enabled) column for this frame."""
             if cfg.CROP_HEAD:
-                columns.append(extract_head_column(
-                    centered, center_col, fixed_upper, crop_height, cfg))
+                col = extract_head_column(
+                    centered, center_col, fixed_upper, crop_height, cfg
+                )
             else:
-                columns.append(extract_center_column(
-                    centered, center_col, cfg.SLICE_WIDTH))
+                col = extract_center_column(
+                    centered, center_col, cfg.SLICE_WIDTH
+                )
+            fg_col = _extract_fg_slice()
+            all_columns.append(col)
+            all_fg_columns.append(fg_col)
+            # Drop pure-background frames (e.g. subject stepped out of frame).
+            if raw_centroid is not None or float(np.mean(fg_col > 0)) >= 0.06:
+                columns.append(col)
+                fg_columns.append(fg_col)
 
         if fixed_mode:
             # --- Stage 3 (alternative): emit unconditionally every N frames -
@@ -1117,6 +1417,10 @@ def run(cfg, progress_callback=None):
     cap.release()
 
     # --- Assemble + save ---------------------------------------------------
+    if len(columns) < max(8, int(0.2 * len(all_columns))):
+        columns = all_columns
+        fg_columns = all_fg_columns
+
     if not columns:
         raise RuntimeError(
             "No slit-scan columns were produced. The subject may not have "
@@ -1128,11 +1432,14 @@ def run(cfg, progress_callback=None):
         )
 
     panorama = np.hstack(columns)
+    fg_panorama = np.hstack(fg_columns) if fg_columns else None
     print(f"[info] Raw panorama: {panorama.shape[1]} x {panorama.shape[0]} px "
           f"({len(columns)} columns).")
 
     if cfg.CROP_HEAD and cfg.AUTO_TRIM_TOP_WALL:
-        panorama, trim_rows = trim_panorama_top_wall(panorama, cfg)
+        panorama, trim_rows = trim_panorama_top_wall(
+            panorama, cfg, fg_panorama=fg_panorama
+        )
         if trim_rows:
             print(
                 f"[info] Removed {trim_rows}px from panorama top; "

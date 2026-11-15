@@ -32,6 +32,7 @@
     padding: 0 20px;
     background: rgba(10, 12, 16, 0.94);
     border-top: 1px solid rgba(255, 255, 255, 0.08);
+    z-index: 15;
   }
   .btn {
     border: none;
@@ -40,6 +41,10 @@
     font-size: 0.9rem;
     cursor: pointer;
     padding: 11px 22px;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .btn:disabled { opacity: 0.45; cursor: wait; }
   .btn-primary {
@@ -60,11 +65,11 @@
   .hidden { display: none !important; }
   #countdown {
     position: fixed;
-    inset: 0;
+    inset: 0 0 64px 0;
     display: none;
     align-items: center;
     justify-content: center;
-    background: rgba(5, 7, 13, 0.72);
+    background: rgba(5, 7, 13, 0.55);
     z-index: 10;
     pointer-events: none;
   }
@@ -86,12 +91,13 @@
     gap: 8px;
     padding: 8px 14px;
     border-radius: 999px;
-    background: rgba(20, 8, 10, 0.82);
+    background: rgba(20, 8, 10, 0.86);
     border: 1px solid rgba(255, 94, 122, 0.35);
     color: #ffb3c0;
     font-size: 0.85rem;
     font-weight: 600;
-    z-index: 8;
+    font-variant-numeric: tabular-nums;
+    z-index: 12;
   }
   #rec-badge.active { display: flex; }
   #rec-dot {
@@ -120,17 +126,19 @@
   #overlay-msg { color: #8b95a8; font-size: 0.95rem; }
   #hint {
     position: fixed;
-    top: 18px;
+    top: 76px;
     left: 50%;
     transform: translateX(-50%);
     color: #8b95a8;
     font-size: 0.85rem;
     z-index: 5;
     pointer-events: none;
+    text-align: center;
+    padding: 0 16px;
   }
   #cam-error {
     position: fixed;
-    inset: 0 64px 0 0;
+    inset: 0 0 64px 0;
     display: none;
     align-items: center;
     justify-content: center;
@@ -138,17 +146,11 @@
     text-align: center;
     color: #ff8a8a;
     line-height: 1.5;
+    z-index: 9;
   }
   #cam-error.active { display: flex; }
-  #open-page-btn {
+  #open-page-link {
     margin-top: 16px;
-    padding: 10px 18px;
-    border-radius: 6px;
-    border: 1px solid rgba(94, 200, 255, 0.35);
-    background: rgba(94, 200, 255, 0.12);
-    color: #5ec8ff;
-    font-weight: 600;
-    cursor: pointer;
   }
 </style>
 </head>
@@ -156,13 +158,13 @@
 <video id="preview" autoplay playsinline muted></video>
 <div id="cam-error">
   <div>
-    <div id="cam-error-msg">Could not access the camera. Use import video instead.</div>
-    <button id="open-page-btn" class="hidden" type="button">Open camera page</button>
+    <div id="cam-error-msg">Could not access the camera. Use Import video instead.</div>
+    <a id="open-page-link" class="btn btn-primary hidden" target="_blank" rel="noopener">Open camera in new tab</a>
   </div>
 </div>
-<p id="hint">Click Record to enable the camera</p>
+<p id="hint">Click Record to start the camera</p>
 <div id="countdown"><span id="countdown-num">3</span></div>
-<div id="rec-badge"><span id="rec-dot"></span><span>Recording</span></div>
+<div id="rec-badge"><span id="rec-dot"></span><span id="rec-label">Recording 0:00</span></div>
 <div id="bar">
   <button id="recordBtn" class="btn btn-primary" type="button">Record</button>
   <button id="stopBtn" class="btn btn-danger hidden" type="button">Stop</button>
@@ -174,7 +176,13 @@
 </div>
 <script>
 const params = new URLSearchParams(location.search);
-const SESSION_ID = params.get('session') || '';
+function makeSessionId() {
+  if (window.crypto && crypto.randomUUID) {
+    return crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+  }
+  return (Math.random().toString(16).slice(2) + Date.now().toString(16)).slice(0, 12);
+}
+const SESSION_ID = params.get('session') || makeSessionId();
 
 const preview = document.getElementById('preview');
 const recordBtn = document.getElementById('recordBtn');
@@ -184,17 +192,20 @@ const fileInput = document.getElementById('fileInput');
 const countdownEl = document.getElementById('countdown');
 const countdownNum = document.getElementById('countdown-num');
 const recBadge = document.getElementById('rec-badge');
+const recLabel = document.getElementById('rec-label');
 const overlay = document.getElementById('overlay');
 const overlayMsg = document.getElementById('overlay-msg');
 const camError = document.getElementById('cam-error');
 const camErrorMsg = document.getElementById('cam-error-msg');
-const openPageBtn = document.getElementById('open-page-btn');
+const openPageLink = document.getElementById('open-page-link');
 const hint = document.getElementById('hint');
 
 let stream = null;
 let recorder = null;
 let chunks = [];
 let countdownTimer = null;
+let recTimer = null;
+let recStartMs = 0;
 let busy = false;
 
 function inIframe() {
@@ -205,11 +216,27 @@ function inIframe() {
   }
 }
 
+function inCrossOriginIframe() {
+  if (!inIframe()) return false;
+  try {
+    void window.top.location.href;
+    return false;
+  } catch (_) {
+    return true;
+  }
+}
+
 function showCameraError(message) {
   camErrorMsg.textContent = message;
   camError.classList.add('active');
   preview.classList.add('hidden');
-  openPageBtn.classList.toggle('hidden', !inIframe());
+  if (inIframe()) {
+    const standalone = new URL('/?autostart_cam=1', window.location.origin);
+    openPageLink.href = standalone.href;
+    openPageLink.classList.remove('hidden');
+  } else {
+    openPageLink.classList.add('hidden');
+  }
 }
 
 function setBusy(value, message) {
@@ -222,45 +249,67 @@ function setBusy(value, message) {
 }
 
 function pickMimeType() {
+  if (typeof MediaRecorder === 'undefined') return '';
   const candidates = [
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
+    'video/mp4;codecs=avc1',
     'video/mp4',
+    'video/webm;codecs=vp8',
+    'video/webm;codecs=vp9',
+    'video/webm',
   ];
   for (const type of candidates) {
-    if (MediaRecorder.isTypeSupported(type)) return type;
+    try {
+      if (MediaRecorder.isTypeSupported(type)) return type;
+    } catch (_) { /* ignore */ }
   }
   return '';
 }
 
 function cameraErrorMessage(err) {
-  if (!err) return 'Could not access the camera. Use import video instead.';
-  if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-    return 'Camera blocked. Click the lock icon in the address bar, allow camera, then try Record again — or import a video.';
+  if (!err) return 'Could not access the camera. Use Import video instead.';
+  if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError' || err.name === 'SecurityError') {
+    if (inCrossOriginIframe()) {
+      return 'Your browser blocked camera access inside the embedded frame. Open the app in a direct tab to record, or import a video.';
+    }
+    return 'Camera access was blocked. Allow camera access in the address bar and click Record again, or import a video.';
   }
   if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
     return 'No camera found on this device. Import a video instead.';
   }
   if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
-    return 'Camera is in use by another app. Close it and try Record again.';
-  }
-  if (err.name === 'OverconstrainedError') {
-    return 'Camera settings not supported. Trying again with default settings…';
+    return 'Camera is in use by another app. Close it and click Record again.';
   }
   return `${err.name || 'Error'}: ${err.message || 'Could not access the camera.'}`;
 }
 
+async function waitForVideoFrame(videoEl, timeoutMs = 3000) {
+  if (videoEl.videoWidth > 0 && videoEl.readyState >= 2) return;
+  await new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      videoEl.removeEventListener('loadeddata', done);
+      videoEl.removeEventListener('playing', done);
+      resolve();
+    };
+    videoEl.addEventListener('loadeddata', done, { once: true });
+    videoEl.addEventListener('playing', done, { once: true });
+    setTimeout(done, timeoutMs);
+  });
+}
+
 async function startCamera() {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    showCameraError('Camera not supported in this browser. Import a video instead.');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showCameraError('Camera API is not available in this browser/context. Open in a direct HTTPS tab or import a video.');
     return false;
   }
 
-  if (stream) return true;
+  if (stream && stream.active) return true;
+  stopCamera();
 
   const attempts = [
-    { video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+    { video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
     { video: { facingMode: 'user' }, audio: false },
     { video: true, audio: false },
   ];
@@ -270,10 +319,11 @@ async function startCamera() {
     try {
       stream = await navigator.mediaDevices.getUserMedia(constraints);
       preview.srcObject = stream;
-      await preview.play().catch(() => {});
       camError.classList.remove('active');
       preview.classList.remove('hidden');
-      hint.textContent = 'Position your face in frame';
+      await preview.play().catch(() => {});
+      await waitForVideoFrame(preview, 2500);
+      hint.textContent = 'Center your head and spin slowly';
       return true;
     } catch (err) {
       lastErr = err;
@@ -281,15 +331,9 @@ async function startCamera() {
   }
 
   showCameraError(cameraErrorMessage(lastErr));
-  hint.textContent = 'Camera unavailable — import a video';
+  hint.textContent = 'Camera unavailable — open in new tab or import a video';
   return false;
 }
-
-openPageBtn.addEventListener('click', () => {
-  const target = window.location.pathname + window.location.search;
-  if (window.top) window.top.location.href = target;
-  else window.location.href = target;
-});
 
 function stopCamera() {
   if (stream) {
@@ -299,16 +343,35 @@ function stopCamera() {
   preview.srcObject = null;
 }
 
+function updateRecTimer() {
+  const sec = Math.max(0, Math.floor((Date.now() - recStartMs) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = String(sec % 60).padStart(2, '0');
+  recLabel.textContent = `Recording ${m}:${s}`;
+}
+
 function showRecordingUI(recording) {
   recordBtn.classList.toggle('hidden', recording);
   stopBtn.classList.toggle('hidden', !recording);
   importBtn.classList.toggle('hidden', recording);
   recBadge.classList.toggle('active', recording);
   hint.style.display = recording ? 'none' : '';
+  if (recording) {
+    stopBtn.disabled = false;
+    recStartMs = Date.now();
+    updateRecTimer();
+    if (recTimer) clearInterval(recTimer);
+    recTimer = setInterval(updateRecTimer, 250);
+  } else if (recTimer) {
+    clearInterval(recTimer);
+    recTimer = null;
+  }
 }
 
 async function uploadBlob(blob, filename) {
-  if (!SESSION_ID) throw new Error('Missing session');
+  if (!blob || blob.size === 0) {
+    throw new Error('Recorded video was empty. Please record for a few seconds and try again.');
+  }
   setBusy(true, 'Uploading…');
   const form = new FormData();
   form.append('file', blob, filename);
@@ -321,7 +384,7 @@ async function uploadBlob(blob, filename) {
     } catch (_) { /* ignore */ }
     throw new Error(detail);
   }
-  setBusy(true, 'Processing…');
+  setBusy(true, 'Preparing frame…');
   if (inIframe()) {
     window.parent.postMessage({ type: 'video-ready', sessionId: SESSION_ID }, '*');
   } else {
@@ -341,20 +404,35 @@ async function runCountdown() {
 }
 
 function startRecording() {
-  if (!stream) return;
+  if (!stream || !stream.active) {
+    throw new Error('Camera stream is not active.');
+  }
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('Video recording is not supported in this browser. Use Import video instead.');
+  }
   chunks = [];
   const mimeType = pickMimeType();
-  const options = mimeType ? { mimeType } : {};
-  recorder = new MediaRecorder(stream, options);
+  try {
+    recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+  } catch (_) {
+    recorder = new MediaRecorder(stream);
+  }
   recorder.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) chunks.push(e.data);
   };
-  recorder.onstop = async () => {
+  recorder.onerror = () => {
     showRecordingUI(false);
+    setBusy(false);
+    hint.textContent = 'Recording failed. Try again or import a video.';
+    hint.style.display = '';
+  };
+  recorder.onstop = async () => {
+    const actualType = (recorder && recorder.mimeType) || mimeType || 'video/webm';
+    showRecordingUI(false);
+    stopCamera();
     try {
-      const type = recorder.mimeType || 'video/webm';
-      const blob = new Blob(chunks, { type });
-      const ext = type.includes('mp4') ? 'mp4' : 'webm';
+      const blob = new Blob(chunks, { type: actualType });
+      const ext = actualType.includes('mp4') ? 'mp4' : 'webm';
       await uploadBlob(blob, `recording.${ext}`);
     } catch (err) {
       setBusy(false);
@@ -372,11 +450,16 @@ recordBtn.addEventListener('click', async () => {
   importBtn.disabled = true;
   camError.classList.remove('active');
   try {
+    const hadStream = Boolean(stream && stream.active);
     const ok = await startCamera();
     if (!ok || !stream) return;
-
+    if (!hadStream) {
+      await new Promise((r) => setTimeout(r, 300));
+    }
     await runCountdown();
     startRecording();
+  } catch (err) {
+    showCameraError(err.message || 'Could not start recording.');
   } finally {
     if (!recorder || recorder.state !== 'recording') {
       recordBtn.disabled = false;
@@ -400,6 +483,7 @@ fileInput.addEventListener('change', async () => {
   const file = fileInput.files && fileInput.files[0];
   fileInput.value = '';
   if (!file || busy) return;
+  stopCamera();
   try {
     await uploadBlob(file, file.name || 'import.mp4');
   } catch (err) {
@@ -409,8 +493,17 @@ fileInput.addEventListener('change', async () => {
   }
 });
 
+if (params.get('autostart') === '1') {
+  startCamera();
+} else if (navigator.permissions && navigator.permissions.query) {
+  navigator.permissions.query({ name: 'camera' }).then((status) => {
+    if (status.state === 'granted') startCamera();
+  }).catch(() => {});
+}
+
 window.addEventListener('beforeunload', () => {
   if (countdownTimer) clearTimeout(countdownTimer);
+  if (recTimer) clearInterval(recTimer);
   if (recorder && recorder.state === 'recording') recorder.stop();
   stopCamera();
 });

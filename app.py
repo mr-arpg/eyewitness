@@ -6,6 +6,7 @@ Gradio + FastAPI UI: import video → chin crop → slit-scan → sphere explore
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 import uuid
@@ -21,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from gradio.routes import App
 from pydantic import BaseModel
 
-from cylindrical_slitscan import Config, run
+from cylindrical_slitscan import Config, compute_head_region, run
 
 ROOT = Path(__file__).resolve().parent
 SESSIONS = ROOT / "sessions"
@@ -61,14 +62,36 @@ def imwrite_u(path, image) -> bool:
 # ---------------------------------------------------------------------------
 # Session helpers (disk-backed; Gradio State is unreliable on image clicks)
 # ---------------------------------------------------------------------------
+_SESSION_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{6,32}$")
+
+
 def new_session() -> str:
     sid = uuid.uuid4().hex[:12]
     (SESSIONS / sid).mkdir(parents=True, exist_ok=True)
     return sid
 
 
+def normalize_session_id(raw: str | None) -> str:
+    token = (raw or "").split(":", 1)[0].strip()
+    if _SESSION_ID_RE.match(token):
+        return token
+    return ""
+
+
+def resolve_session_folder(session_id: str, create: bool = False) -> Path:
+    sid = normalize_session_id(session_id)
+    if not sid:
+        raise HTTPException(status_code=400, detail="Invalid session id")
+    folder = SESSIONS / sid
+    if create:
+        folder.mkdir(parents=True, exist_ok=True)
+    elif not folder.is_dir():
+        raise HTTPException(status_code=404, detail="Session not found")
+    return folder
+
+
 def session_dir(session_id: str | None) -> Path:
-    sid = (session_id or "").strip() or new_session()
+    sid = normalize_session_id(session_id) or new_session()
     path = SESSIONS / sid
     path.mkdir(parents=True, exist_ok=True)
     return path
@@ -163,22 +186,42 @@ def explorer_iframe(session_id: str) -> str:
 """
 
 
-def capture_iframe(session_id: str) -> str:
-    session_dir(session_id)
-    url = f"/capture/{session_id}?session={session_id}&v={int(time.time())}"
-    return f"""
-<div class="fu-capture-wrap">
-  <iframe src="{url}" title="Record video"
-          allow="camera *; microphone *; fullscreen *"
-          allowfullscreen
-          style="width:100%;height:100%;border:0;background:#0a0c10;display:block;"></iframe>
+CAPTURE_STAGE_HTML = """
+<div id="ew-cap-root" class="fu-capture-wrap">
+  <video id="ew-preview" class="ew-hidden" autoplay playsinline muted></video>
+  <div id="ew-cam-error">
+    <div class="ew-cam-error-box">
+      <div id="ew-cam-error-msg">Could not access the camera. Use Import video instead.</div>
+      <a id="ew-open-tab" class="ew-btn ew-btn-primary ew-hidden" target="_blank" rel="noopener">Open camera in new tab</a>
+    </div>
+  </div>
+  <p id="ew-hint">Click Record to start the camera</p>
+  <div id="ew-countdown"><span id="ew-countdown-num">3</span></div>
+  <div id="ew-rec-badge"><span id="ew-rec-dot"></span><span id="ew-rec-label">Recording 0:00</span></div>
+  <div id="ew-bar">
+    <button id="ew-record-btn" class="ew-btn ew-btn-primary" type="button">Record</button>
+    <button id="ew-stop-btn" class="ew-btn ew-btn-danger ew-hidden" type="button">Stop</button>
+    <button id="ew-import-btn" class="ew-btn ew-btn-ghost" type="button">Import video</button>
+    <input id="ew-file-input" type="file" accept="video/*" hidden />
+  </div>
+  <div id="ew-overlay">
+    <div id="ew-overlay-msg">Uploading…</div>
+  </div>
 </div>
 """
 
 
+def capture_iframe(session_id: str | None = None) -> str:
+    if session_id:
+        session_dir(session_id)
+    return CAPTURE_STAGE_HTML
+
+
 def chin_iframe(session_id: str) -> str:
     frame = f"/sessions/{session_id}/chin_frame.png"
-    url = f"/chin/{session_id}?session={session_id}&frame={frame}&v={int(time.time())}"
+    y_val = get_chin_y(session_id)
+    y_param = f"&y={y_val}" if y_val is not None else ""
+    url = f"/chin/{session_id}?session={session_id}&frame={frame}{y_param}&v={int(time.time())}"
     return f"""
 <div class="fu-chin-wrap">
   <iframe src="{url}" title="Chin line"
@@ -290,7 +333,7 @@ def start_scan_session(session_id: str) -> None:
 # Step 1 — capture / import
 # ---------------------------------------------------------------------------
 def on_video_ready(session_id: str, signal: str):
-    sid = (signal or session_id or "").strip()
+    sid = normalize_session_id(signal) or normalize_session_id(session_id)
     if not sid:
         return
 
@@ -302,7 +345,6 @@ def on_video_ready(session_id: str, signal: str):
             gr.update(visible=True),
             gr.update(visible=False),
             gr.update(visible=False),
-            capture_iframe(sid),
             "",
             gr.update(visible=True),
             "Record or import a video first.",
@@ -315,7 +357,6 @@ def on_video_ready(session_id: str, signal: str):
             gr.update(visible=True),
             gr.update(visible=False),
             gr.update(visible=False),
-            capture_iframe(sid),
             "",
             gr.update(visible=True),
             frame_err,
@@ -326,11 +367,28 @@ def on_video_ready(session_id: str, signal: str):
         gr.update(visible=False),
         gr.update(visible=True),
         gr.update(visible=False),
-        capture_iframe(sid),
         chin_iframe(sid),
         gr.update(visible=False),
         "",
     )
+
+
+def _estimate_initial_chin_y(frame: np.ndarray) -> int:
+    """Estimate an initial chin line that adapts to both close-up and zoomed-out shots."""
+    h, w = frame.shape[:2]
+    fallback = int(round(h * 0.78))
+    try:
+        cfg = Config()
+        _, mask, contour, _ = compute_head_region(frame, cfg)
+        fg_frac = float(np.mean(mask > 0))
+        if contour is not None and 0.002 <= fg_frac <= 0.45:
+            _, hy, hw, hh = cv2.boundingRect(contour)
+            if hw < w * 0.72:
+                est = hy + min(hh, max(int(round(hw * 1.18)), int(round(h * 0.14))))
+                return min(max(est, int(round(h * 0.20))), int(round(h * 0.90)))
+    except Exception:
+        pass
+    return fallback
 
 
 def _extract_first_frame(session_id: str, time_sec: float = 1.0) -> str | None:
@@ -343,17 +401,29 @@ def _extract_first_frame(session_id: str, time_sec: float = 1.0) -> str | None:
     if not cap.isOpened():
         return "Could not open the video."
 
-    cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, float(time_sec)) * 1000.0)
-    ret, frame = cap.read()
+    # Read sequentially instead of seeking: browser MediaRecorder WebM streams
+    # lack seek cues and seeking can fail or corrupt VP8/VP9 reference frames.
+    target_ms = max(0.0, float(time_sec)) * 1000.0
+    best_frame = None
+    max_probe_frames = 30
+    for _ in range(max_probe_frames):
+        ret, candidate = cap.read()
+        if not ret or candidate is None:
+            break
+        best_frame = candidate
+        pos_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+        if pos_ms >= target_ms and target_ms > 0:
+            break
     cap.release()
-    if not ret:
-        return "Could not read the first frame."
+
+    if best_frame is None:
+        return "Could not read a valid frame from the video."
 
     frame_path = session_dir(session_id) / "chin_frame.png"
-    if not imwrite_u(frame_path, frame):
+    if not imwrite_u(frame_path, best_frame):
         return "Could not save the reference frame."
 
-    default_y = int(frame.shape[0] * 0.78)
+    default_y = _estimate_initial_chin_y(best_frame)
     write_session_meta(
         session_id,
         chin_frame_path=str(frame_path),
@@ -459,7 +529,7 @@ def on_chin_confirmed(session_id: str, signal: str, progress=gr.Progress(track_t
 
 
 def on_scan_complete(session_id: str, signal: str):
-    sid = (signal or session_id or "").strip()
+    sid = normalize_session_id(signal) or normalize_session_id(session_id)
     if not sid:
         return
 
@@ -852,6 +922,167 @@ button.primary, .primary {
 }
 
 footer { display: none !important; }
+
+/* Inline Stage 1 capture controls (no nested iframe so camera policy works) */
+#ew-cap-root .ew-hidden { display: none !important; }
+#ew-preview {
+  position: fixed !important;
+  inset: 0 0 64px 0 !important;
+  width: 100% !important;
+  height: calc(100% - 64px) !important;
+  object-fit: cover !important;
+  background: #05070d !important;
+  transform: scaleX(-1) !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+#ew-bar {
+  position: fixed !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  height: 64px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 14px !important;
+  padding: 0 20px !important;
+  background: rgba(10, 12, 16, 0.94) !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
+  z-index: 25 !important;
+}
+#ew-cap-root .ew-btn {
+  border: none !important;
+  border-radius: 6px !important;
+  font-weight: 700 !important;
+  font-size: 0.9rem !important;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif !important;
+  cursor: pointer !important;
+  padding: 11px 22px !important;
+  text-decoration: none !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  line-height: 1.2 !important;
+}
+#ew-cap-root .ew-btn:disabled {
+  opacity: 0.45 !important;
+  cursor: wait !important;
+}
+#ew-cap-root .ew-btn-primary {
+  background: #5ec8ff !important;
+  color: #041018 !important;
+}
+#ew-cap-root .ew-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08) !important;
+}
+#ew-cap-root .ew-btn-danger {
+  background: #ff5e7a !important;
+  color: #1a0408 !important;
+}
+#ew-cap-root .ew-btn-ghost {
+  background: transparent !important;
+  color: #8b95a8 !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+}
+#ew-cap-root .ew-btn-ghost:hover:not(:disabled) {
+  color: #e8ecf2 !important;
+  border-color: rgba(255, 255, 255, 0.26) !important;
+}
+#ew-hint {
+  position: fixed !important;
+  top: 76px !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  color: #8b95a8 !important;
+  font-size: 0.85rem !important;
+  margin: 0 !important;
+  padding: 0 16px !important;
+  text-align: center !important;
+  z-index: 12 !important;
+  pointer-events: none !important;
+}
+#ew-countdown {
+  position: fixed !important;
+  inset: 0 0 64px 0 !important;
+  display: none !important;
+  align-items: center !important;
+  justify-content: center !important;
+  background: rgba(5, 7, 13, 0.55) !important;
+  z-index: 20 !important;
+  pointer-events: none !important;
+}
+#ew-countdown.active { display: flex !important; }
+#ew-countdown-num {
+  font-size: clamp(4rem, 18vw, 8rem) !important;
+  font-weight: 800 !important;
+  color: #5ec8ff !important;
+  font-variant-numeric: tabular-nums !important;
+  text-shadow: 0 0 40px rgba(94, 200, 255, 0.35) !important;
+}
+#ew-rec-badge {
+  position: fixed !important;
+  top: 76px !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  display: none !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 8px 14px !important;
+  border-radius: 999px !important;
+  background: rgba(20, 8, 10, 0.86) !important;
+  border: 1px solid rgba(255, 94, 122, 0.35) !important;
+  color: #ffb3c0 !important;
+  font-size: 0.85rem !important;
+  font-weight: 600 !important;
+  font-variant-numeric: tabular-nums !important;
+  z-index: 22 !important;
+}
+#ew-rec-badge.active { display: flex !important; }
+#ew-rec-dot {
+  width: 8px !important;
+  height: 8px !important;
+  border-radius: 50% !important;
+  background: #ff5e7a !important;
+  animation: ew-pulse 1s ease-in-out infinite !important;
+}
+@keyframes ew-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+#ew-overlay {
+  position: fixed !important;
+  inset: 0 !important;
+  display: none !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 12px !important;
+  background: rgba(10, 12, 16, 0.92) !important;
+  z-index: 30 !important;
+}
+#ew-overlay.active { display: flex !important; }
+#ew-overlay-msg { color: #8b95a8 !important; font-size: 0.95rem !important; }
+#ew-cam-error {
+  position: fixed !important;
+  inset: 0 0 64px 0 !important;
+  display: none !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 24px !important;
+  text-align: center !important;
+  color: #ff8a8a !important;
+  line-height: 1.5 !important;
+  z-index: 18 !important;
+}
+#ew-cam-error.active { display: flex !important; }
+.ew-cam-error-box {
+  max-width: 440px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  gap: 16px !important;
+}
 """
 
 SCAN_COMPLETE_JS = """
@@ -861,7 +1092,8 @@ function fireSignal(elemId, sessionId, fallback) {
     ? (root.querySelector('textarea') || root.querySelector('input'))
     : null;
   if (!input) return false;
-  const value = sessionId || fallback;
+  const base = (sessionId || fallback || 'ready').split(':')[0];
+  const value = `${base}:${Date.now()}`;
   const setter = Object.getOwnPropertyDescriptor(
     Object.getPrototypeOf(input), 'value'
   )?.set;
@@ -871,6 +1103,7 @@ function fireSignal(elemId, sessionId, fallback) {
   input.dispatchEvent(new Event('change', { bubbles: true }));
   return true;
 }
+window.ewFireSignal = fireSignal;
 
 window.addEventListener('message', (event) => {
   if (!event.data) return;
@@ -881,21 +1114,369 @@ window.addEventListener('message', (event) => {
     return;
   }
   if (event.data.type === 'video-ready') {
+    if (window.ewStopCaptureCamera) window.ewStopCaptureCamera();
     if (!fireSignal('video-signal', event.data.sessionId, 'ready')) {
       console.warn('EyeWitness: could not advance after video');
     }
   }
 });
 
+(function initInlineCaptureStage() {
+  function makeSessionId() {
+    if (window.crypto && crypto.randomUUID) {
+      return crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+    }
+    return (Math.random().toString(16).slice(2) + Date.now().toString(16)).slice(0, 12);
+  }
+
+  function inIframe() {
+    try { return window.self !== window.top; } catch (_) { return true; }
+  }
+
+  function inCrossOriginIframe() {
+    if (!inIframe()) return false;
+    try { void window.top.location.href; return false; } catch (_) { return true; }
+  }
+
+  function bindCaptureRoot(root) {
+    if (!root || root.dataset.ewBound === '1') return;
+    root.dataset.ewBound = '1';
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const sessionId = urlParams.get('session') || makeSessionId();
+
+    const preview = root.querySelector('#ew-preview');
+    const recordBtn = root.querySelector('#ew-record-btn');
+    const stopBtn = root.querySelector('#ew-stop-btn');
+    const importBtn = root.querySelector('#ew-import-btn');
+    const fileInput = root.querySelector('#ew-file-input');
+    const countdownEl = root.querySelector('#ew-countdown');
+    const countdownNum = root.querySelector('#ew-countdown-num');
+    const recBadge = root.querySelector('#ew-rec-badge');
+    const recLabel = root.querySelector('#ew-rec-label');
+    const overlay = root.querySelector('#ew-overlay');
+    const overlayMsg = root.querySelector('#ew-overlay-msg');
+    const camError = root.querySelector('#ew-cam-error');
+    const camErrorMsg = root.querySelector('#ew-cam-error-msg');
+    const openTabLink = root.querySelector('#ew-open-tab');
+    const hint = root.querySelector('#ew-hint');
+
+    let stream = null;
+    let recorder = null;
+    let chunks = [];
+    let countdownTimer = null;
+    let recTimer = null;
+    let recStartMs = 0;
+    let busy = false;
+
+    function stopCamera() {
+      if (countdownTimer) { clearTimeout(countdownTimer); countdownTimer = null; }
+      if (recTimer) { clearInterval(recTimer); recTimer = null; }
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+        stream = null;
+      }
+      if (preview) preview.srcObject = null;
+    }
+    window.ewStopCaptureCamera = stopCamera;
+
+    function setBusy(val, msg) {
+      busy = val;
+      recordBtn.disabled = val;
+      stopBtn.disabled = val;
+      importBtn.disabled = val;
+      if (msg) overlayMsg.textContent = msg;
+      overlay.classList.toggle('active', val);
+    }
+
+    function showCameraError(msg) {
+      camErrorMsg.textContent = msg;
+      camError.classList.add('active');
+      preview.classList.add('ew-hidden');
+      if (inIframe()) {
+        const directUrl = new URL(window.location.origin + '/');
+        directUrl.searchParams.set('autostart_cam', '1');
+        openTabLink.href = directUrl.href;
+        openTabLink.classList.remove('ew-hidden');
+      } else {
+        openTabLink.classList.add('ew-hidden');
+      }
+    }
+
+    function cameraErrorMessage(err) {
+      if (!err) return 'Could not access the camera. Use Import video instead.';
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError' || err.name === 'SecurityError') {
+        if (inCrossOriginIframe()) {
+          return 'Your browser blocked camera access inside the embedded frame. Click below to open EyeWitness directly with camera enabled, or import a video.';
+        }
+        return 'Camera permission was blocked. Allow camera access in your browser address bar and click Record again, or import a video.';
+      }
+      if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+        return 'No camera found on this device. Use Import video instead.';
+      }
+      if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
+        return 'Camera is currently in use by another app. Close it and click Record again.';
+      }
+      return `${err.name || 'Error'}: ${err.message || 'Could not access the camera.'}`;
+    }
+
+    function pickMimeType() {
+      if (typeof MediaRecorder === 'undefined') return '';
+      const candidates = [
+        'video/mp4;codecs=avc1',
+        'video/mp4',
+        'video/webm;codecs=vp8',
+        'video/webm;codecs=vp9',
+        'video/webm',
+      ];
+      for (const t of candidates) {
+        try { if (MediaRecorder.isTypeSupported(t)) return t; } catch (_) {}
+      }
+      return '';
+    }
+
+    async function waitForVideoFrame(videoEl, timeoutMs = 3000) {
+      if (videoEl.videoWidth > 0 && videoEl.readyState >= 2) return;
+      await new Promise((resolve) => {
+        let doneFlag = false;
+        const finish = () => {
+          if (doneFlag) return;
+          doneFlag = true;
+          videoEl.removeEventListener('loadeddata', finish);
+          videoEl.removeEventListener('playing', finish);
+          resolve();
+        };
+        videoEl.addEventListener('loadeddata', finish, { once: true });
+        videoEl.addEventListener('playing', finish, { once: true });
+        setTimeout(finish, timeoutMs);
+      });
+    }
+
+    async function startCamera() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showCameraError('Camera API is unavailable in this context. Open in a direct HTTPS tab or import a video.');
+        return false;
+      }
+      if (stream && stream.active) return true;
+      stopCamera();
+
+      const attempts = [
+        { video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: { facingMode: 'user' }, audio: false },
+        { video: true, audio: false },
+      ];
+      let lastErr = null;
+      for (const constraints of attempts) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          preview.srcObject = stream;
+          camError.classList.remove('active');
+          preview.classList.remove('ew-hidden');
+          await preview.play().catch(() => {});
+          await waitForVideoFrame(preview, 2500);
+          hint.textContent = 'Center your head and spin slowly';
+          return true;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      showCameraError(cameraErrorMessage(lastErr));
+      hint.textContent = 'Camera unavailable — open in new tab or import a video';
+      return false;
+    }
+
+    function updateRecTimer() {
+      const sec = Math.max(0, Math.floor((Date.now() - recStartMs) / 1000));
+      const m = Math.floor(sec / 60);
+      const s = String(sec % 60).padStart(2, '0');
+      recLabel.textContent = `Recording ${m}:${s}`;
+    }
+
+    function showRecordingUI(recording) {
+      recordBtn.classList.toggle('ew-hidden', recording);
+      stopBtn.classList.toggle('ew-hidden', !recording);
+      importBtn.classList.toggle('ew-hidden', recording);
+      recBadge.classList.toggle('active', recording);
+      hint.style.display = recording ? 'none' : '';
+      if (recording) {
+        stopBtn.disabled = false;
+        recStartMs = Date.now();
+        updateRecTimer();
+        if (recTimer) clearInterval(recTimer);
+        recTimer = setInterval(updateRecTimer, 250);
+      } else if (recTimer) {
+        clearInterval(recTimer);
+        recTimer = null;
+      }
+    }
+
+    async function uploadBlob(blob, filename) {
+      if (!blob || blob.size === 0) {
+        throw new Error('Recorded video was empty. Record for a few seconds and try again.');
+      }
+      setBusy(true, 'Uploading…');
+      const form = new FormData();
+      form.append('file', blob, filename);
+      const res = await fetch(`/session/${sessionId}/video`, { method: 'POST', body: form });
+      if (!res.ok) {
+        let detail = 'Upload failed';
+        try {
+          const data = await res.json();
+          detail = data.detail || detail;
+        } catch (_) {}
+        throw new Error(detail);
+      }
+      setBusy(true, 'Preparing frame…');
+      stopCamera();
+      if (!fireSignal('video-signal', sessionId, 'ready')) {
+        throw new Error('Could not advance to chin selection. Refresh and try again.');
+      }
+      // Clear local busy overlay once stage hides (or if server returns an error).
+      setTimeout(() => setBusy(false), 1500);
+    }
+
+    async function runCountdown() {
+      countdownEl.classList.add('active');
+      for (let n = 3; n >= 1; n -= 1) {
+        countdownNum.textContent = String(n);
+        await new Promise((resolve) => {
+          countdownTimer = setTimeout(resolve, 1000);
+        });
+      }
+      countdownEl.classList.remove('active');
+    }
+
+    function startRecording() {
+      if (!stream || !stream.active) {
+        throw new Error('Camera stream is not active.');
+      }
+      if (typeof MediaRecorder === 'undefined') {
+        throw new Error('Video recording is not supported in this browser. Use Import video instead.');
+      }
+      chunks = [];
+      const mimeType = pickMimeType();
+      try {
+        recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      } catch (_) {
+        recorder = new MediaRecorder(stream);
+      }
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
+      recorder.onerror = () => {
+        showRecordingUI(false);
+        setBusy(false);
+        hint.textContent = 'Recording failed. Try again or import a video.';
+        hint.style.display = '';
+      };
+      recorder.onstop = async () => {
+        const actualType = (recorder && recorder.mimeType) || mimeType || 'video/webm';
+        showRecordingUI(false);
+        stopCamera();
+        try {
+          const blob = new Blob(chunks, { type: actualType });
+          const ext = actualType.includes('mp4') ? 'mp4' : 'webm';
+          await uploadBlob(blob, `recording.${ext}`);
+        } catch (err) {
+          setBusy(false);
+          hint.textContent = err.message || 'Upload failed';
+          hint.style.display = '';
+        }
+      };
+      recorder.start(250);
+      showRecordingUI(true);
+    }
+
+    recordBtn.addEventListener('click', async () => {
+      if (busy) return;
+      recordBtn.disabled = true;
+      importBtn.disabled = true;
+      camError.classList.remove('active');
+      try {
+        const hadStream = Boolean(stream && stream.active);
+        const ok = await startCamera();
+        if (!ok || !stream) return;
+        if (!hadStream) {
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        await runCountdown();
+        startRecording();
+      } catch (err) {
+        showCameraError(err.message || 'Could not start recording.');
+      } finally {
+        if (!recorder || recorder.state !== 'recording') {
+          recordBtn.disabled = false;
+          importBtn.disabled = false;
+        }
+      }
+    });
+
+    stopBtn.addEventListener('click', () => {
+      if (!recorder || recorder.state !== 'recording' || busy) return;
+      stopBtn.disabled = true;
+      recorder.stop();
+    });
+
+    importBtn.addEventListener('click', () => {
+      if (busy) return;
+      fileInput.click();
+    });
+
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = '';
+      if (!file || busy) return;
+      stopCamera();
+      try {
+        await uploadBlob(file, file.name || 'import.mp4');
+      } catch (err) {
+        setBusy(false);
+        hint.textContent = err.message || 'Upload failed';
+        hint.style.display = '';
+      }
+    });
+
+    if (urlParams.get('autostart_cam') === '1') {
+      const clean = new URL(window.location.href);
+      clean.searchParams.delete('autostart_cam');
+      window.history.replaceState({}, '', clean.pathname + clean.search + clean.hash);
+      startCamera();
+    } else if (navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({ name: 'camera' }).then((st) => {
+        if (st.state === 'granted') startCamera();
+      }).catch(() => {});
+    }
+
+    window.addEventListener('beforeunload', () => {
+      if (recorder && recorder.state === 'recording') recorder.stop();
+      stopCamera();
+    });
+  }
+
+  function scanAndBind() {
+    const root = document.getElementById('ew-cap-root');
+    if (root) bindCaptureRoot(root);
+  }
+
+  scanAndBind();
+  const obs = new MutationObserver(scanAndBind);
+  obs.observe(document.documentElement, { childList: true, subtree: true });
+})();
+
 (function resumeAfterCapturePage() {
   const params = new URLSearchParams(window.location.search);
   const sid = params.get('video_ready');
   if (!sid) return;
-  if (fireSignal('video-signal', sid, 'ready')) {
-    const clean = new URL(window.location.href);
-    clean.searchParams.delete('video_ready');
-    window.history.replaceState({}, '', clean.pathname + clean.search + clean.hash);
-  }
+  const tryResume = (attempt = 0) => {
+    if (fireSignal('video-signal', sid, 'ready')) {
+      const clean = new URL(window.location.href);
+      clean.searchParams.delete('video_ready');
+      window.history.replaceState({}, '', clean.pathname + clean.search + clean.hash);
+    } else if (attempt < 20) {
+      setTimeout(() => tryResume(attempt + 1), 150);
+    }
+  };
+  tryResume();
 })();
 """
 
@@ -938,7 +1519,7 @@ def build_ui() -> gr.Blocks:
                 elem_id="fu-stage-upload",
             )
             with stage_upload:
-                capture_view = gr.HTML(capture_iframe(initial_sid))
+                capture_view = gr.HTML(CAPTURE_STAGE_HTML, js_on_load=None)
 
             stage_chin = gr.Column(
                 visible=False,
@@ -969,7 +1550,6 @@ def build_ui() -> gr.Blocks:
                 stage_upload,
                 stage_chin,
                 stage_explorer,
-                capture_view,
                 chin_view,
                 brand,
                 status,
@@ -1024,25 +1604,22 @@ DARK_THEME = gr.themes.Base(
 fastapi_app = App(title="EyeWitness")
 
 _CAPTURE_HEADERS = {
-    "Permissions-Policy": "camera=(self), microphone=(self)",
+    "Permissions-Policy": "camera=*, microphone=*, fullscreen=*",
 }
 
 
 @fastapi_app.middleware("http")
 async def add_permissions_policy(request, call_next):
     response = await call_next(request)
-    response.headers.setdefault(
-        "Permissions-Policy",
-        "camera=(self), microphone=(self)",
+    response.headers["Permissions-Policy"] = (
+        "camera=*, microphone=*, fullscreen=*"
     )
     return response
 
 
 @fastapi_app.get("/capture/{session_id}")
 def serve_video_capture(session_id: str) -> HTMLResponse:
-    folder = SESSIONS / session_id
-    if not folder.is_dir():
-        raise HTTPException(status_code=404, detail="Session not found")
+    resolve_session_folder(session_id, create=True)
     html = VIDEO_CAPTURE_SRC.read_text(encoding="utf-8")
     return HTMLResponse(html, headers=_CAPTURE_HEADERS)
 
@@ -1052,23 +1629,29 @@ async def upload_session_video(
     session_id: str,
     file: UploadFile = File(...),
 ) -> dict[str, bool]:
-    folder = SESSIONS / session_id
-    if not folder.is_dir():
-        raise HTTPException(status_code=404, detail="Session not found")
+    folder = resolve_session_folder(session_id, create=True)
+    sid = folder.name
 
     original = file.filename or "recording.webm"
     suffix = Path(original).suffix.lower()
     if suffix not in {".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v"}:
         suffix = ".webm"
-    dest = folder / f"input{suffix}"
 
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="Empty video file")
+
+    for old_input in folder.glob("input.*"):
+        try:
+            old_input.unlink()
+        except OSError:
+            pass
+
+    dest = folder / f"input{suffix}"
     dest.write_bytes(content)
 
     write_session_meta(
-        session_id,
+        sid,
         video_path=str(dest),
         chin_y="",
         chin_frame_path="",
@@ -1079,18 +1662,14 @@ async def upload_session_video(
 @fastapi_app.get("/explorer/{session_id}")
 def serve_explorer(session_id: str) -> HTMLResponse:
     """Always serve the current sphere_explorer.html (no stale session copies)."""
-    folder = SESSIONS / session_id
-    if not folder.is_dir():
-        raise HTTPException(status_code=404, detail="Session not found")
+    resolve_session_folder(session_id, create=False)
     html = EXPLORER_SRC.read_text(encoding="utf-8")
     return HTMLResponse(html)
 
 
 @fastapi_app.get("/chin/{session_id}")
 def serve_chin_picker(session_id: str) -> HTMLResponse:
-    folder = SESSIONS / session_id
-    if not folder.is_dir():
-        raise HTTPException(status_code=404, detail="Session not found")
+    resolve_session_folder(session_id, create=False)
     html = CHIN_PICKER_SRC.read_text(encoding="utf-8")
     return HTMLResponse(html)
 
@@ -1101,31 +1680,32 @@ class ChinPayload(BaseModel):
 
 @fastapi_app.post("/session/{session_id}/chin")
 def save_chin_line(session_id: str, payload: ChinPayload) -> dict[str, bool]:
-    folder = SESSIONS / session_id
-    if not folder.is_dir():
-        raise HTTPException(status_code=404, detail="Session not found")
-    frame = load_chin_frame_bgr(session_id)
+    folder = resolve_session_folder(session_id, create=False)
+    sid = folder.name
+    frame = load_chin_frame_bgr(sid)
     if frame is None:
         raise HTTPException(status_code=400, detail="Reference frame missing")
     y = min(max(int(payload.y), 1), frame.shape[0] - 1)
-    write_session_meta(session_id, chin_y=str(y))
+    write_session_meta(sid, chin_y=str(y))
     return {"ok": True}
 
 
 @fastapi_app.post("/session/{session_id}/start-scan")
 def start_scan(session_id: str) -> dict[str, bool]:
-    folder = SESSIONS / session_id
-    if not folder.is_dir():
-        raise HTTPException(status_code=404, detail="Session not found")
-    if get_chin_y(session_id) is None:
+    folder = resolve_session_folder(session_id, create=False)
+    sid = folder.name
+    if get_chin_y(sid) is None:
         raise HTTPException(status_code=400, detail="Chin line not set")
-    start_scan_session(session_id)
+    start_scan_session(sid)
     return {"ok": True}
 
 
 @fastapi_app.get("/session/{session_id}/scan-progress")
 def read_scan_progress(session_id: str) -> dict[str, int | str | bool]:
-    state = _SCAN_RESULTS.get(session_id)
+    sid = normalize_session_id(session_id)
+    if not sid:
+        raise HTTPException(status_code=400, detail="Invalid session id")
+    state = _SCAN_RESULTS.get(sid)
     if state and state.get("status") == "done":
         return {"pct": 100, "detail": "Done", "done": True}
     if state and state.get("status") == "error":
@@ -1136,12 +1716,12 @@ def read_scan_progress(session_id: str) -> dict[str, int | str | bool]:
             "done": True,
         }
 
-    tracker = get_scan_progress(session_id)
+    tracker = get_scan_progress(sid)
     if tracker is not None:
         pct, detail = tracker.snapshot()
         return {"pct": pct, "detail": detail, "done": False}
 
-    if session_id in _RUNNING_SCANS:
+    if sid in _RUNNING_SCANS:
         return {"pct": 0, "detail": "Starting…", "done": False}
 
     return {"pct": 0, "detail": "Waiting…", "done": False}
