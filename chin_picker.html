@@ -13,17 +13,43 @@
   }
   #wrap {
     position: fixed;
-    inset: 0 0 56px 0;
+    inset: 0 0 112px 0;
     display: flex;
     align-items: center;
     justify-content: center;
     touch-action: none;
   }
+  #wrap.solo { inset: 0 0 56px 0; }
   canvas {
     display: block;
     cursor: ns-resize;
     max-width: 100%;
     max-height: 100%;
+  }
+  #framebar {
+    position: fixed;
+    left: 0; right: 0; bottom: 56px;
+    height: 56px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 0 20px;
+    background: rgba(10, 12, 16, 0.96);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  #framebar.hidden { display: none; }
+  #frame-slider {
+    flex: 1;
+    accent-color: #5ec8ff;
+    height: 28px;
+    cursor: pointer;
+  }
+  #frame-label {
+    min-width: 4.5rem;
+    text-align: right;
+    font-size: 0.85rem;
+    font-variant-numeric: tabular-nums;
+    color: #e8ecf2;
   }
   #bar {
     position: fixed;
@@ -92,8 +118,13 @@
 </head>
 <body>
 <div id="wrap"><canvas id="cv"></canvas></div>
+<div id="framebar">
+  <span id="frame-caption">Frame</span>
+  <input id="frame-slider" type="range" min="0" max="0" value="0" />
+  <span id="frame-label">1 / 1</span>
+</div>
 <div id="bar">
-  <span id="hint">Drag the line to the lower head limit</span>
+  <span id="hint">Drag the line to the chin. Use the slider to pick a clearer frame.</span>
   <button id="continue" type="button">Continue</button>
 </div>
 <div id="progress">
@@ -106,6 +137,9 @@ const params = new URLSearchParams(location.search);
 const SESSION_ID = params.get('session') || '';
 const FRAME_URL = params.get('frame') || '';
 const INITIAL_Y = Number(params.get('y')) || 0;
+const PICK_COUNT = Math.max(0, Number(params.get('count')) || 0);
+const PICK_INDEX = Math.max(0, Number(params.get('index')) || 0);
+const CACHE_V = params.get('v') || '';
 const canvas = document.getElementById('cv');
 const ctx = canvas.getContext('2d');
 const continueBtn = document.getElementById('continue');
@@ -113,6 +147,10 @@ const progressEl = document.getElementById('progress');
 const progressPct = document.getElementById('progress-pct');
 const progressFill = document.getElementById('progress-fill');
 const progressDetail = document.getElementById('progress-detail');
+const framebar = document.getElementById('framebar');
+const frameSlider = document.getElementById('frame-slider');
+const frameLabel = document.getElementById('frame-label');
+const wrap = document.getElementById('wrap');
 const img = new Image();
 img.crossOrigin = 'anonymous';
 
@@ -122,11 +160,24 @@ let canvasW = 0;
 let canvasH = 0;
 let dragging = false;
 let pollTimer = null;
+let lineReady = false;
+let currentIndex = 0;
+const hasStrip = PICK_COUNT > 1 && !!SESSION_ID;
+const bottomInset = hasStrip ? 112 : 56;
+
+function frameSrc(index) {
+  if (PICK_COUNT > 0 && SESSION_ID) {
+    const name = String(index).padStart(3, '0');
+    const v = CACHE_V ? `?v=${encodeURIComponent(CACHE_V)}` : '';
+    return `/sessions/${SESSION_ID}/pick/${name}.jpg${v}`;
+  }
+  return FRAME_URL;
+}
 
 function layoutCanvas() {
   if (!img.naturalWidth) return;
   const maxW = window.innerWidth;
-  const maxH = window.innerHeight - 56;
+  const maxH = window.innerHeight - bottomInset;
   const scale = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight);
   canvasW = Math.max(1, Math.round(img.naturalWidth * scale));
   canvasH = Math.max(1, Math.round(img.naturalHeight * scale));
@@ -167,8 +218,13 @@ async function saveY(y) {
   return res.ok;
 }
 
+function showBars(visible) {
+  document.getElementById('bar').style.display = visible ? '' : 'none';
+  framebar.style.display = visible && hasStrip ? '' : 'none';
+}
+
 function showProgressUI() {
-  document.getElementById('bar').style.display = 'none';
+  showBars(false);
   progressEl.classList.add('active');
   updateProgressUI(0, 'Starting…');
 }
@@ -193,7 +249,7 @@ function startProgressPolling() {
         clearInterval(pollTimer);
         pollTimer = null;
         progressEl.classList.remove('active');
-        document.getElementById('bar').style.display = '';
+        showBars(true);
         continueBtn.disabled = false;
         document.getElementById('hint').textContent =
           data.detail || 'Processing failed. Adjust the chin line and try again.';
@@ -275,7 +331,7 @@ continueBtn.addEventListener('click', async () => {
     if (!start.ok) {
       const err = await start.json().catch(() => ({}));
       progressEl.classList.remove('active');
-      document.getElementById('bar').style.display = '';
+      showBars(true);
       continueBtn.disabled = false;
       document.getElementById('hint').textContent =
         err.detail || 'Could not start processing. Try again.';
@@ -284,25 +340,62 @@ continueBtn.addEventListener('click', async () => {
     startProgressPolling();
   } catch (_) {
     progressEl.classList.remove('active');
-    document.getElementById('bar').style.display = '';
+    showBars(true);
     continueBtn.disabled = false;
     document.getElementById('hint').textContent = 'Network error. Try again.';
   }
 });
 
 img.onload = () => {
-  frameH = img.naturalHeight;
-  lineY = INITIAL_Y > 0 && INITIAL_Y < frameH
-    ? Math.round(INITIAL_Y)
-    : Math.round(frameH * 0.78);
+  const nextH = img.naturalHeight || 1;
+  if (!lineReady) {
+    frameH = nextH;
+    lineY = INITIAL_Y > 0 && INITIAL_Y < frameH
+      ? Math.round(INITIAL_Y)
+      : Math.round(frameH * 0.78);
+    lineReady = true;
+    layoutCanvas();
+    saveY(lineY);
+    return;
+  }
+  if (frameH > 1 && nextH !== frameH) {
+    lineY = Math.round(lineY * nextH / frameH);
+  }
+  frameH = nextH;
+  lineY = Math.max(1, Math.min(frameH - 1, lineY));
   layoutCanvas();
-  saveY(lineY);
 };
 img.onerror = () => {
   document.getElementById('hint').textContent = 'Could not load frame.';
   continueBtn.disabled = true;
 };
-img.src = FRAME_URL;
+
+function showFrame(index) {
+  const maxIndex = Math.max(0, (PICK_COUNT || 1) - 1);
+  currentIndex = Math.max(0, Math.min(maxIndex, index));
+  frameSlider.value = String(currentIndex);
+  frameLabel.textContent = `${currentIndex + 1} / ${Math.max(PICK_COUNT, 1)}`;
+  const src = frameSrc(currentIndex);
+  if (!src) {
+    document.getElementById('hint').textContent = 'Could not load frame.';
+    continueBtn.disabled = true;
+    return;
+  }
+  img.src = src;
+}
+
+if (!hasStrip) {
+  framebar.classList.add('hidden');
+  wrap.classList.add('solo');
+} else {
+  frameSlider.max = String(PICK_COUNT - 1);
+  frameSlider.addEventListener('input', () => {
+    const next = Number(frameSlider.value) || 0;
+    if (next === currentIndex) return;
+    showFrame(next);
+  });
+}
+showFrame(Math.min(PICK_INDEX, Math.max(0, (PICK_COUNT || 1) - 1)));
 
 window.addEventListener('resize', layoutCanvas);
 </script>

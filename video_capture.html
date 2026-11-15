@@ -155,18 +155,18 @@
 </style>
 </head>
 <body>
-<video id="preview" autoplay playsinline muted></video>
+<video id="preview" class="hidden" autoplay playsinline muted></video>
 <div id="cam-error">
   <div>
     <div id="cam-error-msg">Could not access the camera. Use Import video instead.</div>
     <a id="open-page-link" class="btn btn-primary hidden" target="_blank" rel="noopener">Open camera in new tab</a>
   </div>
 </div>
-<p id="hint">Click Record to start the camera</p>
+<p id="hint">Show the camera, adjust your position, then record</p>
 <div id="countdown"><span id="countdown-num">3</span></div>
 <div id="rec-badge"><span id="rec-dot"></span><span id="rec-label">Recording 0:00</span></div>
 <div id="bar">
-  <button id="recordBtn" class="btn btn-primary" type="button">Record</button>
+  <button id="recordBtn" class="btn btn-primary" type="button">Show camera</button>
   <button id="stopBtn" class="btn btn-danger hidden" type="button">Stop</button>
   <button id="importBtn" class="btn btn-ghost" type="button">Import video</button>
   <input id="fileInput" type="file" accept="video/*" hidden />
@@ -323,7 +323,8 @@ async function startCamera() {
       preview.classList.remove('hidden');
       await preview.play().catch(() => {});
       await waitForVideoFrame(preview, 2500);
-      hint.textContent = 'Center your head and spin slowly';
+      recordBtn.textContent = 'Record';
+      hint.textContent = 'Adjust your position, then press Record';
       return true;
     } catch (err) {
       lastErr = err;
@@ -341,6 +342,7 @@ function stopCamera() {
     stream = null;
   }
   preview.srcObject = null;
+  recordBtn.textContent = 'Show camera';
 }
 
 function updateRecTimer() {
@@ -446,25 +448,31 @@ function startRecording() {
 
 recordBtn.addEventListener('click', async () => {
   if (busy) return;
+  camError.classList.remove('active');
+  const previewing = Boolean(stream && stream.active);
+  if (!previewing) {
+    recordBtn.disabled = true;
+    importBtn.disabled = true;
+    try {
+      await startCamera();
+    } catch (err) {
+      showCameraError(err.message || 'Could not start the camera.');
+    } finally {
+      recordBtn.disabled = false;
+      importBtn.disabled = false;
+    }
+    return;
+  }
+
   recordBtn.disabled = true;
   importBtn.disabled = true;
-  camError.classList.remove('active');
   try {
-    const hadStream = Boolean(stream && stream.active);
-    const ok = await startCamera();
-    if (!ok || !stream) return;
-    if (!hadStream) {
-      await new Promise((r) => setTimeout(r, 300));
-    }
     await runCountdown();
     startRecording();
   } catch (err) {
     showCameraError(err.message || 'Could not start recording.');
-  } finally {
-    if (!recorder || recorder.state !== 'recording') {
-      recordBtn.disabled = false;
-      importBtn.disabled = false;
-    }
+    recordBtn.disabled = false;
+    importBtn.disabled = false;
   }
 });
 

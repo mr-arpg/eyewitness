@@ -195,11 +195,11 @@ CAPTURE_STAGE_HTML = """
       <a id="ew-open-tab" class="ew-btn ew-btn-primary ew-hidden" target="_blank" rel="noopener">Open camera in new tab</a>
     </div>
   </div>
-  <p id="ew-hint">Click Record to start the camera</p>
+  <p id="ew-hint">Show the camera, adjust your position, then record</p>
   <div id="ew-countdown"><span id="ew-countdown-num">3</span></div>
   <div id="ew-rec-badge"><span id="ew-rec-dot"></span><span id="ew-rec-label">Recording 0:00</span></div>
   <div id="ew-bar">
-    <button id="ew-record-btn" class="ew-btn ew-btn-primary" type="button">Record</button>
+    <button id="ew-record-btn" class="ew-btn ew-btn-primary" type="button">Show camera</button>
     <button id="ew-stop-btn" class="ew-btn ew-btn-danger ew-hidden" type="button">Stop</button>
     <button id="ew-import-btn" class="ew-btn ew-btn-ghost" type="button">Import video</button>
     <input id="ew-file-input" type="file" accept="video/*" hidden />
@@ -218,10 +218,15 @@ def capture_iframe(session_id: str | None = None) -> str:
 
 
 def chin_iframe(session_id: str) -> str:
-    frame = f"/sessions/{session_id}/chin_frame.png"
+    meta = read_session_meta(session_id)
+    count = meta.get("pick_count") or "1"
+    index = meta.get("pick_index") or "0"
     y_val = get_chin_y(session_id)
     y_param = f"&y={y_val}" if y_val is not None else ""
-    url = f"/chin/{session_id}?session={session_id}&frame={frame}{y_param}&v={int(time.time())}"
+    url = (
+        f"/chin/{session_id}?session={session_id}"
+        f"&count={count}&index={index}{y_param}&v={int(time.time())}"
+    )
     return f"""
 <div class="fu-chin-wrap">
   <iframe src="{url}" title="Chin line"
@@ -350,7 +355,7 @@ def on_video_ready(session_id: str, signal: str):
             "Record or import a video first.",
         )
 
-    frame_err = _extract_first_frame(sid, 1.0)
+    frame_err = _extract_pick_frames(sid)
     if frame_err:
         return (
             sid,
@@ -391,43 +396,96 @@ def _estimate_initial_chin_y(frame: np.ndarray) -> int:
     return fallback
 
 
-def _extract_first_frame(session_id: str, time_sec: float = 1.0) -> str | None:
+def _sample_indices(frame_count: int, sample_count: int = 24) -> list[int]:
+    if frame_count <= 0:
+        return []
+    count = min(sample_count, frame_count)
+    if count == 1:
+        return [0]
+    raw = [
+        int(round(i * (frame_count - 1) / (count - 1)))
+        for i in range(count)
+    ]
+    indices: list[int] = []
+    for idx in raw:
+        if not indices or idx != indices[-1]:
+            indices.append(idx)
+    return indices
+
+
+def _write_jpeg(path: Path, image, quality: int = 82) -> bool:
+    ok, buf = cv2.imencode(
+        ".jpg",
+        image,
+        [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)],
+    )
+    if not ok:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    buf.tofile(str(path))
+    return True
+
+
+def _extract_pick_frames(session_id: str) -> str | None:
+    """Save evenly spaced frames so the chin step can choose one.
+
+    The video is read strictly forward. Browser WebM recordings have no seek
+    index, so a second fresh reader is opened instead of seeking backwards.
+    """
     meta = read_session_meta(session_id)
     video_path = meta.get("video_path")
     if not video_path or not Path(video_path).is_file():
         return "No video."
 
-    cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
+    counter = cv2.VideoCapture(video_path)
+    if not counter.isOpened():
         return "Could not open the video."
-
-    # Read sequentially instead of seeking: browser MediaRecorder WebM streams
-    # lack seek cues and seeking can fail or corrupt VP8/VP9 reference frames.
-    target_ms = max(0.0, float(time_sec)) * 1000.0
-    best_frame = None
-    max_probe_frames = 30
-    for _ in range(max_probe_frames):
-        ret, candidate = cap.read()
-        if not ret or candidate is None:
-            break
-        best_frame = candidate
-        pos_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
-        if pos_ms >= target_ms and target_ms > 0:
-            break
-    cap.release()
-
-    if best_frame is None:
+    frame_count = 0
+    while counter.grab():
+        frame_count += 1
+    counter.release()
+    if frame_count <= 0:
         return "Could not read a valid frame from the video."
 
+    indices = _sample_indices(frame_count, 24)
+    wanted = set(indices)
+    reader = cv2.VideoCapture(video_path)
+    if not reader.isOpened():
+        return "Could not open the video."
+
+    pick_dir = session_dir(session_id) / "pick"
+    if pick_dir.is_dir():
+        for old in pick_dir.glob("*.jpg"):
+            old.unlink(missing_ok=True)
+    pick_dir.mkdir(parents=True, exist_ok=True)
+
+    saved: list[np.ndarray] = []
+    idx = 0
+    while len(saved) < len(indices):
+        ok, frame = reader.read()
+        if not ok or frame is None:
+            break
+        if idx in wanted:
+            if not _write_jpeg(pick_dir / f"{len(saved):03d}.jpg", frame):
+                reader.release()
+                return "Could not save a reference frame."
+            saved.append(frame.copy())
+        idx += 1
+    reader.release()
+    if not saved:
+        return "Could not read a valid frame from the video."
+
+    chosen = len(saved) // 2
     frame_path = session_dir(session_id) / "chin_frame.png"
-    if not imwrite_u(frame_path, best_frame):
+    if not imwrite_u(frame_path, saved[chosen]):
         return "Could not save the reference frame."
 
-    default_y = _estimate_initial_chin_y(best_frame)
     write_session_meta(
         session_id,
         chin_frame_path=str(frame_path),
-        chin_y=str(default_y),
+        chin_y=str(_estimate_initial_chin_y(saved[chosen])),
+        pick_count=str(len(saved)),
+        pick_index=str(chosen),
     )
     return None
 
@@ -1177,6 +1235,7 @@ window.addEventListener('message', (event) => {
         stream = null;
       }
       if (preview) preview.srcObject = null;
+      if (recordBtn) recordBtn.textContent = 'Show camera';
     }
     window.ewStopCaptureCamera = stopCamera;
 
@@ -1274,7 +1333,8 @@ window.addEventListener('message', (event) => {
           preview.classList.remove('ew-hidden');
           await preview.play().catch(() => {});
           await waitForVideoFrame(preview, 2500);
-          hint.textContent = 'Center your head and spin slowly';
+          recordBtn.textContent = 'Record';
+          hint.textContent = 'Adjust your position, then press Record';
           return true;
         } catch (err) {
           lastErr = err;
@@ -1389,25 +1449,31 @@ window.addEventListener('message', (event) => {
 
     recordBtn.addEventListener('click', async () => {
       if (busy) return;
+      camError.classList.remove('active');
+      const previewing = Boolean(stream && stream.active);
+      if (!previewing) {
+        recordBtn.disabled = true;
+        importBtn.disabled = true;
+        try {
+          await startCamera();
+        } catch (err) {
+          showCameraError(err.message || 'Could not start the camera.');
+        } finally {
+          recordBtn.disabled = false;
+          importBtn.disabled = false;
+        }
+        return;
+      }
+
       recordBtn.disabled = true;
       importBtn.disabled = true;
-      camError.classList.remove('active');
       try {
-        const hadStream = Boolean(stream && stream.active);
-        const ok = await startCamera();
-        if (!ok || !stream) return;
-        if (!hadStream) {
-          await new Promise((r) => setTimeout(r, 300));
-        }
         await runCountdown();
         startRecording();
       } catch (err) {
         showCameraError(err.message || 'Could not start recording.');
-      } finally {
-        if (!recorder || recorder.state !== 'recording') {
-          recordBtn.disabled = false;
-          importBtn.disabled = false;
-        }
+        recordBtn.disabled = false;
+        importBtn.disabled = false;
       }
     });
 
