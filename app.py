@@ -186,8 +186,37 @@ def explorer_iframe(session_id: str) -> str:
 """
 
 
-CAPTURE_STAGE_HTML = """
+PAPER_URL = "https://drive.google.com/file/d/1CQihQ0b-ZIlsmMMno_nFy2vVDwWYbSI1/view?usp=sharing"
+
+CAPTURE_STAGE_HTML = f"""
 <div id="ew-cap-root" class="fu-capture-wrap">
+  <div id="ew-landing">
+    <div class="ew-landing-box">
+      <h1 class="ew-landing-title">Eye<span>Witness</span></h1>
+      <p class="ew-landing-tag">Turn a short video of your head into a slit-scan albedo map and step inside it.</p>
+      <div class="ew-landing-actions">
+        <a class="ew-btn ew-btn-ghost" href="{PAPER_URL}" target="_blank" rel="noopener">See paper</a>
+        <span class="ew-landing-sep" aria-hidden="true"></span>
+        <button id="ew-try-btn" class="ew-btn ew-btn-primary" type="button">Try demo</button>
+      </div>
+    </div>
+  </div>
+  <div id="ew-guide" role="dialog" aria-modal="true" aria-labelledby="ew-guide-title">
+    <div class="ew-guide-box">
+      <h2 id="ew-guide-title">How to record</h2>
+      <canvas id="ew-guide-canvas" width="440" height="300"></canvas>
+      <ol class="ew-guide-steps">
+        <li data-step="0">Plain white background and good, even lighting</li>
+        <li data-step="1">Start with the back of your head to the camera</li>
+        <li data-step="2">Turn around at a steady speed, one full turn</li>
+        <li data-step="3">Back where you started? Press Stop</li>
+      </ol>
+      <div class="ew-guide-actions">
+        <button id="ew-guide-back" class="ew-btn ew-btn-ghost" type="button">Back</button>
+        <button id="ew-guide-start" class="ew-btn ew-btn-primary" type="button">Start recording</button>
+      </div>
+    </div>
+  </div>
   <video id="ew-preview" class="ew-hidden" autoplay playsinline muted></video>
   <div id="ew-cam-error">
     <div class="ew-cam-error-box">
@@ -196,7 +225,10 @@ CAPTURE_STAGE_HTML = """
     </div>
   </div>
   <p id="ew-hint">Show the camera, adjust your position, then record</p>
-  <div id="ew-countdown"><span id="ew-countdown-num">3</span></div>
+  <div id="ew-countdown">
+    <span id="ew-countdown-num">3</span>
+    <span id="ew-countdown-tip">Turn the back of your head to the camera</span>
+  </div>
   <div id="ew-rec-badge"><span id="ew-rec-dot"></span><span id="ew-rec-label">Recording 0:00</span></div>
   <div id="ew-bar">
     <button id="ew-record-btn" class="ew-btn ew-btn-primary" type="button">Show camera</button>
@@ -762,9 +794,11 @@ html, body {
 .fu-brand-top h1 {
   font-family: 'Syne', sans-serif;
   font-weight: 700;
-  font-size: 2rem;
+  font-size: 2rem !important;
+  line-height: 1.1 !important;
   letter-spacing: -0.02em;
-  margin: 0;
+  margin: 0 !important;
+  padding: 0 !important;
   color: var(--ew-ink);
 }
 .fu-brand-top h1 span { color: var(--ew-accent); }
@@ -982,7 +1016,8 @@ button.primary, .primary {
 footer { display: none !important; }
 
 /* Inline Stage 1 capture controls (no nested iframe so camera policy works) */
-#ew-cap-root .ew-hidden { display: none !important; }
+#ew-cap-root .ew-hidden,
+#ew-cap-root .ew-btn.ew-hidden { display: none !important; }
 #ew-preview {
   position: fixed !important;
   inset: 0 0 64px 0 !important;
@@ -1049,13 +1084,16 @@ footer { display: none !important; }
 }
 #ew-hint {
   position: fixed !important;
-  top: 76px !important;
+  top: 104px !important;
   left: 50% !important;
   transform: translateX(-50%) !important;
-  color: #8b95a8 !important;
+  max-width: calc(100vw - 32px) !important;
+  color: #c4ccd8 !important;
   font-size: 0.85rem !important;
   margin: 0 !important;
-  padding: 0 16px !important;
+  padding: 6px 14px !important;
+  border-radius: 999px !important;
+  background: rgba(10, 12, 16, 0.72) !important;
   text-align: center !important;
   z-index: 12 !important;
   pointer-events: none !important;
@@ -1064,13 +1102,22 @@ footer { display: none !important; }
   position: fixed !important;
   inset: 0 0 64px 0 !important;
   display: none !important;
+  flex-direction: column !important;
   align-items: center !important;
   justify-content: center !important;
+  gap: 8px !important;
   background: rgba(5, 7, 13, 0.55) !important;
   z-index: 20 !important;
   pointer-events: none !important;
 }
 #ew-countdown.active { display: flex !important; }
+#ew-countdown-tip {
+  color: #e8ecf2 !important;
+  font-size: 1.05rem !important;
+  font-weight: 600 !important;
+  text-align: center !important;
+  padding: 0 20px !important;
+}
 #ew-countdown-num {
   font-size: clamp(4rem, 18vw, 8rem) !important;
   font-weight: 800 !important;
@@ -1080,7 +1127,7 @@ footer { display: none !important; }
 }
 #ew-rec-badge {
   position: fixed !important;
-  top: 76px !important;
+  top: 104px !important;
   left: 50% !important;
   transform: translateX(-50%) !important;
   display: none !important;
@@ -1141,6 +1188,147 @@ footer { display: none !important; }
   align-items: center !important;
   gap: 16px !important;
 }
+
+#ew-landing {
+  position: fixed !important;
+  inset: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 24px !important;
+  background: radial-gradient(120% 120% at 50% 0%, #12151c, #0a0c10) !important;
+  z-index: 90 !important;
+}
+#ew-landing.ew-hidden { display: none !important; }
+body:has(#ew-landing:not(.ew-hidden)) .fu-brand-host,
+body:has(#ew-guide.active) .fu-brand-host { display: none !important; }
+.ew-landing-box {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  gap: 18px !important;
+  text-align: center !important;
+  max-width: 560px !important;
+}
+#ew-cap-root .ew-landing-title {
+  font-family: 'Syne', sans-serif !important;
+  font-weight: 700 !important;
+  font-size: clamp(2.6rem, 9vw, 4.4rem) !important;
+  line-height: 1 !important;
+  letter-spacing: -0.03em !important;
+  margin: 0 !important;
+  color: #e8ecf2 !important;
+}
+#ew-cap-root .ew-landing-title span { color: #5ec8ff !important; }
+#ew-cap-root .ew-landing-tag {
+  margin: 0 !important;
+  color: #8b95a8 !important;
+  font-size: 1rem !important;
+  line-height: 1.55 !important;
+}
+.ew-landing-actions {
+  display: flex !important;
+  align-items: center !important;
+  gap: 16px !important;
+  margin-top: 10px !important;
+}
+.ew-landing-sep {
+  width: 1px !important;
+  height: 26px !important;
+  background: rgba(255, 255, 255, 0.18) !important;
+}
+#ew-cap-root .ew-landing-actions .ew-btn {
+  min-width: 132px !important;
+  border-radius: 999px !important;
+}
+
+#ew-guide {
+  position: fixed !important;
+  inset: 0 !important;
+  display: none !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 20px !important;
+  background: rgba(5, 7, 13, 0.82) !important;
+  backdrop-filter: blur(6px) !important;
+  z-index: 28 !important;
+}
+#ew-guide.active { display: flex !important; }
+.ew-guide-box {
+  width: min(500px, 100%) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  gap: 14px !important;
+  padding: 22px 22px 18px !important;
+  border-radius: 14px !important;
+  background: #12151c !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45) !important;
+}
+#ew-cap-root #ew-guide-title {
+  margin: 0 !important;
+  font-family: 'Syne', sans-serif !important;
+  font-size: 1.3rem !important;
+  font-weight: 700 !important;
+  color: #e8ecf2 !important;
+}
+#ew-guide-canvas {
+  width: min(100%, 440px, 64vh) !important;
+  aspect-ratio: 440 / 300 !important;
+  height: auto !important;
+  border-radius: 10px !important;
+  display: block !important;
+}
+#ew-cap-root .ew-guide-steps {
+  list-style: none !important;
+  counter-reset: ew-step !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  width: 100% !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 4px !important;
+}
+#ew-cap-root .ew-guide-steps li {
+  counter-increment: ew-step !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  margin: 0 !important;
+  padding: 6px 10px !important;
+  border-radius: 8px !important;
+  color: #8b95a8 !important;
+  font-size: 0.9rem !important;
+  transition: background 0.25s ease, color 0.25s ease !important;
+}
+#ew-cap-root .ew-guide-steps li::before {
+  content: counter(ew-step) !important;
+  flex: 0 0 22px !important;
+  height: 22px !important;
+  border-radius: 50% !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  font-size: 0.75rem !important;
+  font-weight: 700 !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #8b95a8 !important;
+}
+#ew-cap-root .ew-guide-steps li.active {
+  background: rgba(94, 200, 255, 0.1) !important;
+  color: #e8ecf2 !important;
+}
+#ew-cap-root .ew-guide-steps li.active::before {
+  background: #5ec8ff !important;
+  color: #041018 !important;
+}
+.ew-guide-actions {
+  display: flex !important;
+  gap: 12px !important;
+  justify-content: flex-end !important;
+  width: 100% !important;
+}
 """
 
 SCAN_COMPLETE_JS = """
@@ -1187,6 +1375,338 @@ window.addEventListener('message', (event) => {
     return (Math.random().toString(16).slice(2) + Date.now().toString(16)).slice(0, 12);
   }
 
+  function createRecordGuide(canvas, stepEls) {
+    const W = 440;
+    const H = 300;
+    const ctx = canvas.getContext('2d');
+    const DEG = Math.PI / 180;
+    // Phase boundaries in seconds: setup, hold back, one full turn, hold back.
+    const T_SETUP = 1.8;
+    const T_HOLD = 3.0;
+    const T_TURN = 8.4;
+    const T_LOOP = 10.2;
+    const HAIR = '#2b211c';
+    const SKIN = '#e8b896';
+    const SKIN_DARK = '#cf9673';
+    const SHIRT = '#3b4a63';
+    let raf = 0;
+    let t0 = 0;
+
+    function roundRect(x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+
+    function drawLamp(intensity) {
+      const lx = 58;
+      const ly = 62;
+      const cone = ctx.createRadialGradient(lx, ly, 4, lx, ly, 260);
+      cone.addColorStop(0, `rgba(255, 238, 180, ${0.42 * intensity})`);
+      cone.addColorStop(1, 'rgba(255, 238, 180, 0)');
+      ctx.fillStyle = cone;
+      ctx.beginPath();
+      ctx.moveTo(lx, ly);
+      ctx.arc(lx, ly, 260, -8 * DEG, 62 * DEG);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = `rgba(255, 220, 120, ${0.5 + 0.5 * intensity})`;
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 8; i += 1) {
+        const a = i * 45 * DEG;
+        ctx.beginPath();
+        ctx.moveTo(lx + Math.cos(a) * 15, ly + Math.sin(a) * 15);
+        ctx.lineTo(lx + Math.cos(a) * 21, ly + Math.sin(a) * 21);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#ffe08a';
+      ctx.beginPath();
+      ctx.arc(lx, ly, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#8b95a8';
+      ctx.font = '600 11px "IBM Plex Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('good light', lx, ly + 40);
+    }
+
+    function drawEar(x, y, facing) {
+      ctx.fillStyle = SKIN_DARK;
+      ctx.beginPath();
+      ctx.ellipse(x, y, 3 + 7 * Math.max(facing, 0), 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // yaw = 0 faces the camera; yaw = PI shows the back of the head.
+    function drawPerson(yaw) {
+      const cx = 220;
+      const cy = 132;
+      const rx = 46;
+      const ry = 58;
+      const shoulderW = 62 + 44 * Math.abs(Math.cos(yaw));
+
+      ctx.fillStyle = SHIRT;
+      ctx.beginPath();
+      ctx.moveTo(cx - shoulderW, H);
+      ctx.quadraticCurveTo(cx - shoulderW, 214, cx - 18, 206);
+      ctx.lineTo(cx + 18, 206);
+      ctx.quadraticCurveTo(cx + shoulderW, 214, cx + shoulderW, H);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = SKIN_DARK;
+      ctx.fillRect(cx - 15, cy + ry - 14, 30, 30);
+
+      const ears = [90, -90].map((az) => ({
+        x: cx + (rx + 1) * Math.sin(az * DEG + yaw),
+        z: Math.cos(az * DEG + yaw),
+      }));
+      ears.filter((e) => e.z <= 0.1 && e.z > -0.35).forEach((e) => drawEar(e.x, cy + 6, e.z));
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.fillStyle = HAIR;
+      ctx.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
+
+      let xL = Infinity;
+      let xR = -Infinity;
+      for (let az = -80; az <= 80; az += 2) {
+        const a = az * DEG + yaw;
+        if (Math.cos(a) > 0) {
+          const x = cx + rx * Math.sin(a);
+          xL = Math.min(xL, x);
+          xR = Math.max(xR, x);
+        }
+      }
+      if (xR > xL) {
+        ctx.fillStyle = SKIN;
+        ctx.beginPath();
+        ctx.moveTo(xL, cy - ry * 0.28);
+        ctx.quadraticCurveTo((xL + xR) / 2, cy - ry * 0.52, xR, cy - ry * 0.28);
+        ctx.lineTo(xR, cy + ry);
+        ctx.lineTo(xL, cy + ry);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      const shade = ctx.createLinearGradient(cx - rx, cy - ry, cx + rx, cy + ry);
+      shade.addColorStop(0, 'rgba(255, 245, 220, 0.16)');
+      shade.addColorStop(1, 'rgba(0, 0, 0, 0.22)');
+      ctx.fillStyle = shade;
+      ctx.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
+      ctx.restore();
+
+      ears.filter((e) => e.z > 0.1).forEach((e) => drawEar(e.x, cy + 6, e.z));
+
+      [-28, 28].forEach((az) => {
+        const a = az * DEG + yaw;
+        const z = Math.cos(a);
+        if (z <= 0.08) return;
+        const x = cx + rx * 0.92 * Math.sin(a);
+        ctx.fillStyle = '#1d2330';
+        ctx.beginPath();
+        ctx.ellipse(x, cy - 4, 1 + 5 * z, 3.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = HAIR;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(x - 7 * z, cy - 14);
+        ctx.lineTo(x + 7 * z, cy - 14);
+        ctx.stroke();
+      });
+
+      const noseZ = Math.cos(yaw);
+      if (noseZ > -0.1) {
+        const s = Math.sin(yaw);
+        const nx = cx + rx * s;
+        const dir = s >= 0 ? 1 : -1;
+        ctx.fillStyle = SKIN_DARK;
+        ctx.beginPath();
+        ctx.moveTo(nx, cy - 2);
+        ctx.lineTo(nx + dir * (3 + 9 * Math.abs(s)), cy + 18);
+        ctx.lineTo(nx - dir * 3 * noseZ, cy + 18);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      const m1 = -18 * DEG + yaw;
+      const m2 = 18 * DEG + yaw;
+      if (Math.cos(m1) > 0 || Math.cos(m2) > 0) {
+        const clampX = (a) => cx + rx * 0.9 * Math.sin(Math.cos(a) > 0 ? a : Math.sign(Math.sin(a)) * Math.PI / 2);
+        ctx.strokeStyle = '#9c4a4a';
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(clampX(m1), cy + 32);
+        ctx.lineTo(clampX(m2), cy + 32);
+        ctx.stroke();
+        ctx.lineCap = 'butt';
+      }
+    }
+
+    function drawTopView(yaw, progress, recording) {
+      const cx = 388;
+      const cy = 128;
+      ctx.fillStyle = '#8b95a8';
+      ctx.font = '600 11px "IBM Plex Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('top view', cx, cy - 46);
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 28, 0, Math.PI * 2);
+      ctx.stroke();
+      if (progress > 0) {
+        // Arc starts behind the head (top of the diagram, away from the camera).
+        const start = -Math.PI / 2;
+        const end = start - progress * Math.PI * 2;
+        ctx.strokeStyle = '#5ec8ff';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 28, start, end, true);
+        ctx.stroke();
+        const hx = cx + Math.cos(end) * 28;
+        const hy = cy + Math.sin(end) * 28;
+        const tx = Math.sin(end);
+        const ty = -Math.cos(end);
+        ctx.fillStyle = '#5ec8ff';
+        ctx.beginPath();
+        ctx.moveTo(hx + tx * 7, hy + ty * 7);
+        ctx.lineTo(hx - ty * 5, hy + tx * 5);
+        ctx.lineTo(hx + ty * 5, hy - tx * 5);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      const fx = Math.sin(yaw);
+      const fy = Math.cos(yaw);
+      ctx.fillStyle = SKIN_DARK;
+      ctx.beginPath();
+      ctx.moveTo(cx + fx * 22, cy + fy * 22);
+      ctx.lineTo(cx + fy * 7, cy - fx * 7);
+      ctx.lineTo(cx - fy * 7, cy + fx * 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = HAIR;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+      ctx.fill();
+
+      const camY = cy + 62;
+      ctx.fillStyle = recording ? '#ff5e7a' : '#c4ccd8';
+      roundRect(cx - 14, camY - 9, 28, 18, 4);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(cx - 6, camY - 9);
+      ctx.lineTo(cx, camY - 17);
+      ctx.lineTo(cx + 6, camY - 9);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#8b95a8';
+      ctx.fillText('camera', cx, camY + 24);
+    }
+
+    function drawRecBadge(t) {
+      const on = Math.floor(t * 2) % 2 === 0;
+      ctx.fillStyle = 'rgba(20, 8, 10, 0.86)';
+      roundRect(336, 14, 90, 24, 12);
+      ctx.fill();
+      ctx.fillStyle = on ? '#ff5e7a' : 'rgba(255, 94, 122, 0.35)';
+      ctx.beginPath();
+      ctx.arc(352, 26, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffb3c0';
+      ctx.font = '700 11px "IBM Plex Sans", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('REC', 362, 30);
+    }
+
+    function drawStopButton(t) {
+      const pulse = 0.5 + 0.5 * Math.sin(t * 8);
+      const x = 348;
+      const y = 252;
+      ctx.fillStyle = `rgba(255, 94, 122, ${0.18 + 0.2 * pulse})`;
+      roundRect(x - 6, y - 6, 92, 40, 12);
+      ctx.fill();
+      ctx.fillStyle = '#ff5e7a';
+      roundRect(x, y, 80, 28, 7);
+      ctx.fill();
+      ctx.fillStyle = '#1a0408';
+      ctx.fillRect(x + 14, y + 9, 10, 10);
+      ctx.font = '700 12px "IBM Plex Sans", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('Stop', x + 32, y + 18);
+    }
+
+    function frame(now) {
+      const t = ((now - t0) / 1000) % T_LOOP;
+      let yaw = Math.PI;
+      let progress = 0;
+      let step = 0;
+      if (t >= T_SETUP && t < T_HOLD) {
+        step = 1;
+      } else if (t >= T_HOLD && t < T_TURN) {
+        step = 2;
+        progress = (t - T_HOLD) / (T_TURN - T_HOLD);
+        yaw = Math.PI + progress * Math.PI * 2;
+      } else if (t >= T_TURN) {
+        step = 3;
+        progress = 1;
+      }
+      const recording = step >= 1;
+      const lightIntensity = step === 0 ? 0.65 + 0.35 * Math.sin(t * 6) : 1;
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = '#0b0e14';
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.fillStyle = '#f4f6f8';
+      roundRect(116, 14, 208, H + 20, 10);
+      ctx.fill();
+      if (step === 0) {
+        ctx.strokeStyle = `rgba(94, 200, 255, ${0.5 + 0.5 * Math.sin(t * 6)})`;
+        ctx.lineWidth = 3;
+        roundRect(116, 14, 208, H + 20, 10);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#9aa3b2';
+      ctx.font = '600 11px "IBM Plex Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('white background', 220, 34);
+
+      drawLamp(lightIntensity);
+      drawPerson(yaw);
+      drawTopView(yaw, progress, recording);
+      if (recording) drawRecBadge(t);
+      if (step === 3) drawStopButton(t);
+
+      stepEls.forEach((el) => {
+        el.classList.toggle('active', Number(el.dataset.step) === step);
+      });
+      raf = requestAnimationFrame(frame);
+    }
+
+    return {
+      start() {
+        const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
+        canvas.width = W * dpr;
+        canvas.height = H * dpr;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        cancelAnimationFrame(raf);
+        t0 = performance.now();
+        raf = requestAnimationFrame(frame);
+      },
+      stop() {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      },
+    };
+  }
+
   function inIframe() {
     try { return window.self !== window.top; } catch (_) { return true; }
   }
@@ -1218,6 +1738,15 @@ window.addEventListener('message', (event) => {
     const camErrorMsg = root.querySelector('#ew-cam-error-msg');
     const openTabLink = root.querySelector('#ew-open-tab');
     const hint = root.querySelector('#ew-hint');
+    const landing = root.querySelector('#ew-landing');
+    const tryBtn = root.querySelector('#ew-try-btn');
+    const guideEl = root.querySelector('#ew-guide');
+    const guideStartBtn = root.querySelector('#ew-guide-start');
+    const guideBackBtn = root.querySelector('#ew-guide-back');
+    const guide = createRecordGuide(
+      root.querySelector('#ew-guide-canvas'),
+      Array.from(root.querySelectorAll('.ew-guide-steps li')),
+    );
 
     let stream = null;
     let recorder = null;
@@ -1397,7 +1926,7 @@ window.addEventListener('message', (event) => {
 
     async function runCountdown() {
       countdownEl.classList.add('active');
-      for (let n = 3; n >= 1; n -= 1) {
+      for (let n = 5; n >= 1; n -= 1) {
         countdownNum.textContent = String(n);
         await new Promise((resolve) => {
           countdownTimer = setTimeout(resolve, 1000);
@@ -1467,6 +1996,24 @@ window.addEventListener('message', (event) => {
 
       recordBtn.disabled = true;
       importBtn.disabled = true;
+      guideEl.classList.add('active');
+      guide.start();
+      guideStartBtn.focus();
+    });
+
+    function closeGuide() {
+      guide.stop();
+      guideEl.classList.remove('active');
+    }
+
+    guideBackBtn.addEventListener('click', () => {
+      closeGuide();
+      recordBtn.disabled = false;
+      importBtn.disabled = false;
+    });
+
+    guideStartBtn.addEventListener('click', async () => {
+      closeGuide();
       try {
         await runCountdown();
         startRecording();
@@ -1502,15 +2049,21 @@ window.addEventListener('message', (event) => {
       }
     });
 
+    tryBtn.addEventListener('click', () => {
+      landing.classList.add('ew-hidden');
+      if (navigator.permissions && navigator.permissions.query) {
+        navigator.permissions.query({ name: 'camera' }).then((st) => {
+          if (st.state === 'granted') startCamera();
+        }).catch(() => {});
+      }
+    });
+
     if (urlParams.get('autostart_cam') === '1') {
       const clean = new URL(window.location.href);
       clean.searchParams.delete('autostart_cam');
       window.history.replaceState({}, '', clean.pathname + clean.search + clean.hash);
+      landing.classList.add('ew-hidden');
       startCamera();
-    } else if (navigator.permissions && navigator.permissions.query) {
-      navigator.permissions.query({ name: 'camera' }).then((st) => {
-        if (st.state === 'granted') startCamera();
-      }).catch(() => {});
     }
 
     window.addEventListener('beforeunload', () => {
